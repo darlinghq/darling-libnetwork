@@ -40,27 +40,38 @@ ssize_t darling_nw_tls_write(darling_nw_tls_t t, const void *buffer, size_t leng
 void darling_nw_tls_free(darling_nw_tls_t t);
 
 // The default contexts are real context objects, created when the library loads. The data symbols clients
-// import are aliases of the storage below.
-static nw_content_context_t default_message_context, default_stream_context, final_message_context;
+// import are declared const (nw/connection.h), so they cannot be C definitions the constructor assigns to;
+// they are aliases of the storage below instead.
+//
+// That storage deliberately has external linkage. It used to be static, which left its assembly name at the
+// optimiser's discretion: the build happened to emit _default_message_context at -O2, but a -O3 build of the
+// same source did not, and the .set directives below then aliased the public names onto a symbol that was
+// never defined -- "Undefined symbols: _default_message_context, referenced from
+// _NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT". Module-level asm is opaque to the compiler, so it cannot see these
+// as used, and nothing in C ever reads them. An externally visible definition has to be emitted under its
+// exact mangled name, whatever the optimiser does, so the aliases always have something to point at.
+nw_content_context_t darling_nw_default_message_context;
+nw_content_context_t darling_nw_default_stream_context;
+nw_content_context_t darling_nw_final_message_context;
 
 __attribute__((constructor)) static void create_default_contexts(void) {
-	default_message_context = darling_nw_content_context_create("Default Message", false);
-	default_stream_context = darling_nw_content_context_create("Default Stream", true);
-	final_message_context = darling_nw_content_context_create("Final Message", true);
+	darling_nw_default_message_context = darling_nw_content_context_create("Default Message", false);
+	darling_nw_default_stream_context = darling_nw_content_context_create("Default Stream", true);
+	darling_nw_final_message_context = darling_nw_content_context_create("Final Message", true);
 }
 
 __asm__(".globl _NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT\n"
-        ".set _NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, _default_message_context\n"
+        ".set _NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, _darling_nw_default_message_context\n"
         ".globl _NW_CONNECTION_DEFAULT_STREAM_CONTEXT\n"
-        ".set _NW_CONNECTION_DEFAULT_STREAM_CONTEXT, _default_stream_context\n"
+        ".set _NW_CONNECTION_DEFAULT_STREAM_CONTEXT, _darling_nw_default_stream_context\n"
         ".globl _NW_CONNECTION_FINAL_MESSAGE_CONTEXT\n"
-        ".set _NW_CONNECTION_FINAL_MESSAGE_CONTEXT, _final_message_context\n"
+        ".set _NW_CONNECTION_FINAL_MESSAGE_CONTEXT, _darling_nw_final_message_context\n"
         ".globl __nw_content_context_default_message\n"
-        ".set __nw_content_context_default_message, _default_message_context\n"
+        ".set __nw_content_context_default_message, _darling_nw_default_message_context\n"
         ".globl __nw_content_context_default_stream\n"
-        ".set __nw_content_context_default_stream, _default_stream_context\n"
+        ".set __nw_content_context_default_stream, _darling_nw_default_stream_context\n"
         ".globl __nw_content_context_final_send\n"
-        ".set __nw_content_context_final_send, _final_message_context\n"
+        ".set __nw_content_context_final_send, _darling_nw_final_message_context\n"
 );
 
 // The send completion that marks content as idempotent has no work to do when the send finishes.
