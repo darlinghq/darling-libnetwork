@@ -33,6 +33,27 @@ typedef _NW_ENUM(int, nw_interface_type_t) {
 	nw_interface_type_loopback = 4,
 };
 
+// The medium an interface's link uses, as in <Network/interface.h>. A wired
+// interface has no radio type; nw_interface_radio_type_unknown reports that.
+typedef _NW_ENUM(int, nw_interface_radio_type_t) {
+	nw_interface_radio_type_unknown = 0,
+	nw_interface_radio_type_wifi_b = 1,
+	nw_interface_radio_type_wifi_a = 2,
+	nw_interface_radio_type_wifi_g = 3,
+	nw_interface_radio_type_wifi_n = 4,
+	nw_interface_radio_type_wifi_ac = 5,
+	nw_interface_radio_type_wifi_ax = 6,
+	nw_interface_radio_type_cell_lte = 0x80,
+	nw_interface_radio_type_cell_endc_sub6 = 0x81,
+	nw_interface_radio_type_cell_endc_mmw = 0x82,
+	nw_interface_radio_type_cell_nr_sa_sub6 = 0x83,
+	nw_interface_radio_type_cell_nr_sa_mmw = 0x84,
+	nw_interface_radio_type_cell_wcdma = 0x85,
+	nw_interface_radio_type_cell_gsm = 0x86,
+	nw_interface_radio_type_cell_cdma = 0x87,
+	nw_interface_radio_type_cell_evdo = 0x88,
+};
+
 // generated stubs, for building Darling only: SDK consumers declare the
 // libnetwork functions they use themselves
 #ifdef DARLING
@@ -68,6 +89,11 @@ void* nw_interface_get_shallow_hash(void);
 void* nw_interface_get_subtype(void);
 #endif // DARLING
 nw_interface_type_t nw_interface_get_type(nw_interface_t NW_NON_NULL interface) NW_AVAILABLE_2018;
+
+// The radio type of the interface's link. The Swift overlay asks for it when it
+// exposes NWInterface.RadioType; an interface whose medium we cannot tell apart
+// reports nw_interface_radio_type_unknown.
+nw_interface_radio_type_t nw_interface_get_radio_type(nw_interface_t NW_NON_NULL interface) API_AVAILABLE(macos(12.0), ios(15.0), watchos(8.0), tvos(15.0));
 // generated stubs, for building Darling only: SDK consumers declare the
 // libnetwork functions they use themselves
 #ifdef DARLING

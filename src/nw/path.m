@@ -24,12 +24,22 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <string.h>
 
 // A path is an immutable snapshot of the guest's connectivity. Interfaces are
-// not modelled: anything that is not loopback is reported as wired.
+// the ones getifaddrs() reports as up and not loopback; an interface whose
+// wireless attribute the kernel exposes is reported as Wi-Fi, a modem interface
+// as cellular, and everything else as wired. Routes, gateways and link quality
+// are not modelled.
 @implementation _NW_CONCRETE_IMPL(nw_path)
 
 DARLING_NW_CLASS_STUB;
+
+- (void)dealloc {
+	for (int i = 0; i < _interface_count; i++)
+		[_interfaces[i] release];
+	[super dealloc];
+}
 
 @end
 
@@ -66,37 +76,138 @@ DARLING_NW_CLASS_STUB;
 #define NW_PATH(_path) ((_NW_CONCRETE_IMPL(nw_path)*)(_path))
 #define NW_PATH_MONITOR(_monitor) ((_NW_CONCRETE_IMPL(nw_path_monitor)*)(_monitor))
 
+// The addresses an interface carries, recorded while the interface list is
+// read. The monitor's type restrictions are applied after that, and a path
+// reports IP support for the interfaces it keeps, so the addresses have to
+// outlive the scan.
+struct nw_path_interface_addresses {
+	char name[IFNAMSIZ];
+	bool has_ipv4;
+	bool has_ipv6;
+};
+
+static struct nw_path_interface_addresses*
+nw_path_addresses_for(struct nw_path_interface_addresses* addresses, int count, const char* name) {
+	for (int i = 0; i < count; i++) {
+		if (strcmp(addresses[i].name, name) == 0)
+			return &addresses[i];
+	}
+	return NULL;
+}
+
+// A routable address: 169.254/16 and IPv6 link-local addresses reach only the
+// local link, so they do not make a path usable.
+static void nw_path_record_address(struct nw_path_interface_addresses* addresses, int* count, struct ifaddrs* ifa) {
+	struct nw_path_interface_addresses* entry = nw_path_addresses_for(addresses, *count, ifa->ifa_name);
+	if (!entry) {
+		if (*count >= NW_PATH_MAX_INTERFACES)
+			return;
+		entry = &addresses[(*count)++];
+		size_t nameLength = strlen(ifa->ifa_name);
+		if (nameLength >= sizeof(entry->name))
+			nameLength = sizeof(entry->name) - 1;
+		memcpy(entry->name, ifa->ifa_name, nameLength);
+		entry->name[nameLength] = '\0';
+		entry->has_ipv4 = false;
+		entry->has_ipv6 = false;
+	}
+	if (ifa->ifa_addr->sa_family == AF_INET) {
+		uint32_t address = ntohl(((struct sockaddr_in*)ifa->ifa_addr)->sin_addr.s_addr);
+		if ((address >> 16) != 0xa9fe) // 169.254/16 is link-local
+			entry->has_ipv4 = true;
+	} else if (ifa->ifa_addr->sa_family == AF_INET6) {
+		if (!IN6_IS_ADDR_LINKLOCAL(&((struct sockaddr_in6*)ifa->ifa_addr)->sin6_addr))
+			entry->has_ipv6 = true;
+	}
+}
+
 // Satisfied when an interface that is up and not loopback has a routable
-// address, and the monitor's interface type restrictions allow a wired one.
+// address, and the monitor's interface type restrictions allow it.
+static void nw_path_add_interface(_NW_CONCRETE_IMPL(nw_path)* path, const char* name) {
+	if (path->_interface_count >= NW_PATH_MAX_INTERFACES)
+		return;
+	for (int i = 0; i < path->_interface_count; i++) {
+		const char* existing = nw_interface_get_name(path->_interfaces[i]);
+		if (existing && strcmp(existing, name) == 0)
+			return;
+	}
+	nw_interface_t interface = nw_interface_create_with_name(name);
+	if (!interface)
+		return;
+	path->_interfaces[path->_interface_count++] = interface;
+}
+
 static nw_path_t nw_path_create_for_monitor(_NW_CONCRETE_IMPL(nw_path_monitor)* monitor) {
 	_NW_CONCRETE_IMPL(nw_path)* path = [_NW_CONCRETE_IMPL(nw_path) new];
 	struct ifaddrs* interfaces = NULL;
+	struct nw_path_interface_addresses addresses[NW_PATH_MAX_INTERFACES];
+	int address_count = 0;
 
 	if (getifaddrs(&interfaces) == 0) {
 		for (struct ifaddrs* ifa = interfaces; ifa; ifa = ifa->ifa_next) {
-			if (!ifa->ifa_addr || !(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK))
+			if (!ifa->ifa_addr || !(ifa->ifa_flags & IFF_UP))
 				continue;
-			if (ifa->ifa_addr->sa_family == AF_INET) {
-				uint32_t address = ntohl(((struct sockaddr_in*)ifa->ifa_addr)->sin_addr.s_addr);
-				if ((address >> 16) != 0xa9fe) // 169.254/16 is link-local
-					path->_has_ipv4 = true;
-			} else if (ifa->ifa_addr->sa_family == AF_INET6) {
-				if (!IN6_IS_ADDR_LINKLOCAL(&((struct sockaddr_in6*)ifa->ifa_addr)->sin6_addr))
-					path->_has_ipv6 = true;
+			nw_path_record_address(addresses, &address_count, ifa);
+			// Loopback is part of a path only when the monitor asks for it.
+			if (ifa->ifa_flags & IFF_LOOPBACK) {
+				if (monitor->_has_required_type && monitor->_required_type == nw_interface_type_loopback)
+					nw_path_add_interface(path, ifa->ifa_name);
+				continue;
 			}
+			nw_path_add_interface(path, ifa->ifa_name);
 		}
 		freeifaddrs(interfaces);
-	} else {
-		// The interface list could not be read: do not report a working machine as offline.
-		path->_has_ipv4 = true;
 	}
+	// When the interface list cannot be read, nothing about the machine has
+	// been observed, so the path reports no IP support instead of assuming
+	// connectivity that was never seen.
 
-	bool wired_allowed = !(monitor->_prohibited_types & (1u << nw_interface_type_wired)) &&
-		(!monitor->_has_required_type || monitor->_required_type == nw_interface_type_wired);
+	// Apply the monitor's interface type restrictions to the interfaces it
+	// found. A restricted monitor with no matching interface reports an
+	// unsatisfied path.
+	int kept = 0;
+	for (int i = 0; i < path->_interface_count; i++) {
+		nw_interface_t interface = path->_interfaces[i];
+		nw_interface_type_t type = nw_interface_get_type(interface);
+		bool allowed = (unsigned int)type >= 32 || !(monitor->_prohibited_types & (1u << type));
+		if (allowed && monitor->_has_required_type && monitor->_required_type != type)
+			allowed = false;
+		if (allowed) {
+			path->_interfaces[kept++] = interface;
+		} else {
+			[interface release];
+		}
+	}
+	path->_interface_count = kept;
 
-	if (!wired_allowed)
+	// A path reports IP support for the interfaces it kept, not for every
+	// interface that was up before the monitor's restrictions were applied.
+	path->_has_ipv4 = path->_has_ipv6 = false;
+	for (int i = 0; i < path->_interface_count; i++) {
+		const char* name = nw_interface_get_name(path->_interfaces[i]);
+		struct nw_path_interface_addresses* entry = name ? nw_path_addresses_for(addresses, address_count, name) : NULL;
+		if (!entry)
+			continue;
+		if (entry->has_ipv4)
+			path->_has_ipv4 = true;
+		if (entry->has_ipv6)
+			path->_has_ipv6 = true;
+	}
+	// A path made up of loopback interfaces only reports no IP support.
+	bool only_loopback = path->_interface_count > 0;
+	for (int i = 0; i < path->_interface_count; i++) {
+		if (nw_interface_get_type(path->_interfaces[i]) != nw_interface_type_loopback) {
+			only_loopback = false;
+			break;
+		}
+	}
+	if (only_loopback)
 		path->_has_ipv4 = path->_has_ipv6 = false;
-	path->_status = (path->_has_ipv4 || path->_has_ipv6) ? nw_path_status_satisfied : nw_path_status_unsatisfied;
+	// A path restricted to loopback is satisfied by the loopback interface
+	// itself; like the system framework, it reports no IP support.
+	bool loopback_path = monitor->_has_required_type && monitor->_required_type == nw_interface_type_loopback;
+	path->_status = (path->_has_ipv4 || path->_has_ipv6 || (loopback_path && path->_interface_count > 0))
+		? nw_path_status_satisfied : nw_path_status_unsatisfied;
 
 	return path;
 }
@@ -143,7 +254,6 @@ DARLING_NW_STUB(nw_path_create_resolve_result);
 DARLING_NW_STUB(nw_path_create_static);
 DARLING_NW_STUB(nw_path_endpoint_is_always_satisfied);
 DARLING_NW_STUB(nw_path_enumerate_browse_options);
-DARLING_NW_STUB(nw_path_enumerate_gateways);
 DARLING_NW_STUB(nw_path_enumerate_interface_options);
 DARLING_NW_STUB(nw_path_enumerate_resolve_options);
 DARLING_NW_STUB(nw_path_fallback_is_forced);
@@ -255,7 +365,7 @@ nw_interface_t nw_path_copy_scoped_interface(nw_path_t path) {
 };
 
 bool nw_path_is_constrained(nw_path_t path) {
-	DARLING_NW_STUB_PRINT;
+	// Interface constraints are not modelled.
 	return false;
 };
 
@@ -272,18 +382,56 @@ bool nw_path_has_ipv6(nw_path_t path) {
 	return path && NW_PATH(path)->_has_ipv6;
 };
 
-// DNS configuration is not modelled; a satisfied path can resolve names.
+// DNS configuration is not modelled; a satisfied path that is not restricted
+// to loopback can resolve names.
 bool nw_path_has_dns(nw_path_t path) {
-	return nw_path_get_status(path) == nw_path_status_satisfied;
+	if (nw_path_get_status(path) != nw_path_status_satisfied)
+		return false;
+	for (int i = 0; i < NW_PATH(path)->_interface_count; i++) {
+		if (nw_interface_get_type(NW_PATH(path)->_interfaces[i]) != nw_interface_type_loopback)
+			return true;
+	}
+	return false;
 };
 
 bool nw_path_uses_interface_type(nw_path_t path, nw_interface_type_t interface_type) {
-	return interface_type == nw_interface_type_wired && nw_path_get_status(path) == nw_path_status_satisfied;
+	if (!path)
+		return false;
+	for (int i = 0; i < NW_PATH(path)->_interface_count; i++) {
+		if (nw_interface_get_type(NW_PATH(path)->_interfaces[i]) == interface_type)
+			return true;
+	}
+	return false;
 };
 
 void nw_path_enumerate_interfaces(nw_path_t path, nw_path_enumerate_interfaces_block_t enumerate_block) {
-	// interfaces are not modelled, so there is nothing to enumerate
-	DARLING_NW_STUB_PRINT;
+	if (!path || !enumerate_block)
+		return;
+	for (int i = 0; i < NW_PATH(path)->_interface_count; i++) {
+		if (!enumerate_block(NW_PATH(path)->_interfaces[i]))
+			break;
+	}
+};
+
+// The specific denial that made a path unsatisfied (the user disabled
+// cellular, Wi-Fi or local network access, or a required VPN is down) is not
+// modelled, so no reason is available.
+nw_path_unsatisfied_reason_t nw_path_get_unsatisfied_reason(nw_path_t path) {
+	return nw_path_unsatisfied_reason_not_available;
+};
+
+bool nw_path_is_ultra_constrained(nw_path_t path) {
+	// Interface constraints are not modelled.
+	return false;
+};
+
+// No link quality measurement is taken.
+nw_link_quality_t nw_path_get_link_quality(nw_path_t path) {
+	return nw_link_quality_unknown;
+};
+
+// Routes and gateways are not modelled, so there are no gateways to enumerate.
+void nw_path_enumerate_gateways(nw_path_t path, nw_path_enumerate_gateways_block_t enumerate_block) {
 };
 
 bool nw_path_is_equal(nw_path_t path, nw_path_t other_path) {
