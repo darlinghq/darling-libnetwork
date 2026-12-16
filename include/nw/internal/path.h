@@ -23,11 +23,18 @@
 #include <nw/base.h>
 #include <nw/path.h>
 
+// The interfaces a snapshot reports, in getifaddrs() order. The monitor creates
+// at most this many; a machine with more network interfaces reports the first
+// ones.
+#define NW_PATH_MAX_INTERFACES 32
+
 @interface _NW_CONCRETE(nw_path) {
 	@public
 	nw_path_status_t _status;
 	bool _has_ipv4;
 	bool _has_ipv6;
+	nw_interface_t _interfaces[NW_PATH_MAX_INTERFACES];
+	int _interface_count;
 }
 
 @end

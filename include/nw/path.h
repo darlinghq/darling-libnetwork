@@ -42,11 +42,30 @@ typedef _NW_ENUM(int, nw_path_reason_t) {
 	// there are probably more...
 };
 
+// Why a path is unsatisfied, as in <Network/path.h>. nw_path_reason_t above is
+// the older, coarser reason; this one carries the specific denial.
+typedef _NW_ENUM(int, nw_path_unsatisfied_reason_t) {
+	nw_path_unsatisfied_reason_not_available = 0,
+	nw_path_unsatisfied_reason_cellular_denied = 1,
+	nw_path_unsatisfied_reason_wifi_denied = 2,
+	nw_path_unsatisfied_reason_local_network_denied = 3,
+	nw_path_unsatisfied_reason_vpn_inactive = 4,
+};
+
+// The measured quality of the path's link, as in <Network/path.h>.
+typedef _NW_ENUM(int, nw_link_quality_t) {
+	nw_link_quality_unknown = 0,
+	nw_link_quality_minimal = 10,
+	nw_link_quality_moderate = 20,
+	nw_link_quality_good = 30,
+};
+
 _NW_OPAQUE(nw_path);
 _NW_OPAQUE(nw_path_monitor);
 
 #if _NW_BLOCKS
 	typedef bool (^nw_path_enumerate_interfaces_block_t)(nw_interface_t NW_NON_NULL interface);
+	typedef bool (^nw_path_enumerate_gateways_block_t)(nw_endpoint_t NW_NON_NULL gateway);
 	typedef void (^nw_path_monitor_cancel_handler_t)(void);
 	typedef void (^nw_path_monitor_update_handler_t)(nw_path_t NW_NON_NULL path);
 #endif
@@ -100,7 +119,6 @@ void* nw_path_create_resolve_result(void);
 void* nw_path_create_static(void);
 void* nw_path_endpoint_is_always_satisfied(void);
 void* nw_path_enumerate_browse_options(void);
-void* nw_path_enumerate_gateways(void);
 void* nw_path_enumerate_interface_options(void);
 void* nw_path_enumerate_resolve_options(void);
 void* nw_path_fillout_route_stats(void);
@@ -252,6 +270,14 @@ bool nw_path_has_ipv6(nw_path_t NW_NON_NULL path) NW_AVAILABLE_2018;
 bool nw_path_has_dns(nw_path_t NW_NON_NULL path) NW_AVAILABLE_2018;
 bool nw_path_uses_interface_type(nw_path_t NW_NON_NULL path, nw_interface_type_t interface_type) NW_AVAILABLE_2018;
 bool nw_path_is_equal(nw_path_t NW_NON_NULL path, nw_path_t NW_NON_NULL other_path) NW_AVAILABLE_2018;
+
+nw_path_unsatisfied_reason_t nw_path_get_unsatisfied_reason(nw_path_t NW_NON_NULL path) API_AVAILABLE(macos(11.0), ios(14.2), watchos(7.1), tvos(14.2));
+bool nw_path_is_ultra_constrained(nw_path_t NW_NON_NULL path) API_AVAILABLE(macos(26.0), ios(26.0), watchos(26.0), tvos(26.0));
+nw_link_quality_t nw_path_get_link_quality(nw_path_t NW_NON_NULL path) API_AVAILABLE(macos(26.0), ios(26.0), watchos(26.0), tvos(26.0));
+
+#if _NW_BLOCKS
+	void nw_path_enumerate_gateways(nw_path_t NW_NON_NULL path, NW_NOESCAPE nw_path_enumerate_gateways_block_t NW_NON_NULL enumerate_block) NW_AVAILABLE_2018;
+#endif
 
 #if _NW_BLOCKS
 	void nw_path_enumerate_interfaces(nw_path_t NW_NON_NULL path, NW_NOESCAPE nw_path_enumerate_interfaces_block_t NW_NON_NULL enumerate_block) NW_AVAILABLE_2018;
