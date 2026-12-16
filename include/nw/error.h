@@ -31,6 +31,7 @@ typedef _NW_ENUM(int, nw_error_domain_t) {
 	nw_error_domain_posix = 1,
 	nw_error_domain_dns = 2,
 	nw_error_domain_tls = 3,
+	nw_error_domain_wifi_aware API_AVAILABLE(macos(26.0), ios(26.0), watchos(26.0), tvos(26.0)) = 4,
 };
 
 // generated stubs, for building Darling only: SDK consumers declare the

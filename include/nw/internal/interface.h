@@ -23,7 +23,15 @@
 #include <nw/base.h>
 #include <nw/interface.h>
 
-@interface _NW_CONCRETE(nw_interface)
+#include <net/if.h>
+
+@interface _NW_CONCRETE(nw_interface) {
+	@public
+	char _name[IFNAMSIZ];
+	nw_interface_type_t _type;
+	nw_interface_radio_type_t _radio_type;
+	uint32_t _index;
+}
 
 @end
 
