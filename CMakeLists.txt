@@ -9,7 +9,7 @@ add_definitions(-DPRIVATE)
 include("${CMAKE_SOURCE_DIR}/cmake/darling_bybylang.cmake")
 darling_bybylang_add_object(BYBYLANG_NW_ENDPOINT_OBJECT BYBYLANG_NW_ENDPOINT_TARGET
 	ROOT "${CMAKE_SOURCE_DIR}/src/external/bybylang"
-	SOURCE "${CMAKE_SOURCE_DIR}/src/frameworks/Network/endpoint_port.bybylang"
+	SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/frameworks/Network/endpoint_port.bybylang"
 )
 
 add_darling_library(libnetwork
