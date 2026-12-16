@@ -26,6 +26,7 @@
 @interface _NW_CONCRETE(nw_endpoint) {
 @public
 	nw_endpoint_type_t type;
+	uint16_t port_number;
 	char *hostname;
 	char *port_string;
 	struct sockaddr_storage address;
