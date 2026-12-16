@@ -20,10 +20,24 @@
 #include <nw/internal/endpoint.h>
 #include <nw/internal/stubs.h>
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+
+extern int darling_nw_parse_numeric_port(const char *port);
+
+extern void NimMain(void);
+
+static pthread_once_t darlingNimOnce = PTHREAD_ONCE_INIT;
+
+static void darling_initialize_nim(void) {
+	NimMain();
+}
 
 @implementation _NW_CONCRETE_IMPL(nw_endpoint)
 
@@ -46,7 +60,6 @@ DARLING_NW_STUB(nw_endpoint_copy_host_port_endpoint_for_url);
 DARLING_NW_STUB_FUNCTION(nw_interface_t NW_NULLABLE, nw_endpoint_copy_interface, (nw_endpoint_t NW_NON_NULL endpoint));
 DARLING_NW_STUB(nw_endpoint_copy_original_endpoint);
 DARLING_NW_STUB(nw_endpoint_copy_parent_endpoint);
-DARLING_NW_STUB(nw_endpoint_copy_port_string);
 DARLING_NW_STUB(nw_endpoint_copy_proxy_original_endpoint);
 DARLING_NW_STUB(nw_endpoint_copy_txt_record_object);
 DARLING_NW_STUB(nw_endpoint_create_address_with_ethernet);
@@ -99,20 +112,107 @@ DARLING_NW_STUB(nw_endpoint_set_weight);
 
 
 nw_endpoint_t nw_endpoint_create_host(const char *hostname, const char *port) {
+	if (hostname == NULL || hostname[0] == '\0' || port == NULL || port[0] == '\0')
+		return NULL;
+
+	pthread_once(&darlingNimOnce, darling_initialize_nim);
+	int port_number = darling_nw_parse_numeric_port(port);
+	if (port_number < 0) {
+		size_t length = strlen(port);
+		char *service_name = malloc(length + 1);
+		if (service_name == NULL)
+			return NULL;
+		for (size_t i = 0; i <= length; ++i)
+			service_name[i] = (char)tolower((unsigned char)port[i]);
+		struct servent *service = getservbyname(service_name, "tcp");
+		free(service_name);
+		if (service == NULL)
+			return NULL;
+		port_number = ntohs((uint16_t)service->s_port);
+	}
+
+	char port_text[6];
+	int port_length = snprintf(port_text, sizeof(port_text), "%d", port_number);
+	if (port_length <= 0 || (size_t)port_length >= sizeof(port_text))
+		return NULL;
+
 	NWConcrete_nw_endpoint *endpoint = [NWConcrete_nw_endpoint new];
-	endpoint->type = nw_endpoint_type_host;
+	if (endpoint == nil)
+		return NULL;
 	endpoint->hostname = strdup(hostname);
-	endpoint->port_string = strdup(port);
+	endpoint->port_string = strdup(port_text);
+	endpoint->port_number = (uint16_t)port_number;
+	if (endpoint->hostname == NULL || endpoint->port_string == NULL) {
+		[endpoint release];
+		return NULL;
+	}
+
+	struct in_addr address4;
+	if (inet_pton(AF_INET, hostname, &address4) == 1) {
+		struct sockaddr_in *address = (struct sockaddr_in *)&endpoint->address;
+		memset(address, 0, sizeof(*address));
+		address->sin_len = sizeof(*address);
+		address->sin_family = AF_INET;
+		address->sin_port = htons((uint16_t)port_number);
+		address->sin_addr = address4;
+		endpoint->type = nw_endpoint_type_address;
+	} else {
+		struct in6_addr address6;
+		if (inet_pton(AF_INET6, hostname, &address6) == 1) {
+			struct sockaddr_in6 *address = (struct sockaddr_in6 *)&endpoint->address;
+			memset(address, 0, sizeof(*address));
+			address->sin6_len = sizeof(*address);
+			address->sin6_family = AF_INET6;
+			address->sin6_port = htons((uint16_t)port_number);
+			address->sin6_addr = address6;
+			endpoint->type = nw_endpoint_type_address;
+		} else {
+			endpoint->type = nw_endpoint_type_host;
+		}
+	}
 	return (nw_endpoint_t)endpoint;
 }
 
 nw_endpoint_t nw_endpoint_create_address(const struct sockaddr *address) {
+	if (address == NULL)
+		return NULL;
 	NWConcrete_nw_endpoint *endpoint = [NWConcrete_nw_endpoint new];
+	if (endpoint == nil)
+		return NULL;
 	endpoint->type = nw_endpoint_type_address;
 	size_t length = address->sa_len;
 	if (length > sizeof(endpoint->address))
 		length = sizeof(endpoint->address);
 	memcpy(&endpoint->address, address, length);
+
+	char host_text[INET6_ADDRSTRLEN];
+	uint16_t port_number = 0;
+	const void *source = NULL;
+	int family = endpoint->address.ss_family;
+	if (family == AF_INET) {
+		const struct sockaddr_in *address4 = (const struct sockaddr_in *)&endpoint->address;
+		source = &address4->sin_addr;
+		port_number = ntohs(address4->sin_port);
+	} else if (family == AF_INET6) {
+		const struct sockaddr_in6 *address6 = (const struct sockaddr_in6 *)&endpoint->address;
+		source = &address6->sin6_addr;
+		port_number = ntohs(address6->sin6_port);
+	}
+	endpoint->port_number = port_number;
+	if (source != NULL && inet_ntop(family, source, host_text, sizeof(host_text)) != NULL) {
+		char port_text[6];
+		int port_length = snprintf(port_text, sizeof(port_text), "%u", (unsigned)port_number);
+		endpoint->hostname = strdup(host_text);
+		if (port_length <= 0 || (size_t)port_length >= sizeof(port_text)) {
+			[endpoint release];
+			return NULL;
+		}
+		endpoint->port_string = strdup(port_text);
+		if (endpoint->hostname == NULL || endpoint->port_string == NULL) {
+			[endpoint release];
+			return NULL;
+		}
+	}
 	return (nw_endpoint_t)endpoint;
 }
 
@@ -122,6 +222,13 @@ nw_endpoint_type_t nw_endpoint_get_type(nw_endpoint_t endpoint) {
 
 const char *nw_endpoint_get_hostname(nw_endpoint_t endpoint) {
 	return ((NWConcrete_nw_endpoint *)endpoint)->hostname;
+}
+
+char *nw_endpoint_copy_port_string(nw_endpoint_t endpoint) {
+	NWConcrete_nw_endpoint *e = (NWConcrete_nw_endpoint *)endpoint;
+	if (e->type != nw_endpoint_type_host && e->type != nw_endpoint_type_address)
+		return NULL;
+	return e->port_string != NULL ? strdup(e->port_string) : NULL;
 }
 
 // The name of the tracker an endpoint's host is known as, from the system's
@@ -139,8 +246,8 @@ const struct sockaddr *nw_endpoint_get_address(nw_endpoint_t endpoint) {
 
 char *nw_endpoint_copy_address_string(nw_endpoint_t endpoint) {
 	NWConcrete_nw_endpoint *e = (NWConcrete_nw_endpoint *)endpoint;
-	if (e->type == nw_endpoint_type_host)
-		return strdup(e->hostname);
+	if (e->type != nw_endpoint_type_address)
+		return NULL;
 	char text[INET6_ADDRSTRLEN] = "";
 	if (e->address.ss_family == AF_INET)
 		inet_ntop(AF_INET, &((struct sockaddr_in *)&e->address)->sin_addr, text, sizeof(text));
@@ -154,19 +261,5 @@ char *nw_endpoint_copy_address_string(nw_endpoint_t endpoint) {
 // A numeric port string, or a service name (looked up for TCP).
 uint16_t nw_endpoint_get_port(nw_endpoint_t endpoint) {
 	NWConcrete_nw_endpoint *e = (NWConcrete_nw_endpoint *)endpoint;
-	if (e->type == nw_endpoint_type_address) {
-		if (e->address.ss_family == AF_INET)
-			return ntohs(((struct sockaddr_in *)&e->address)->sin_port);
-		if (e->address.ss_family == AF_INET6)
-			return ntohs(((struct sockaddr_in6 *)&e->address)->sin6_port);
-		return 0;
-	}
-	if (e->port_string == NULL)
-		return 0;
-	char *end = NULL;
-	unsigned long value = strtoul(e->port_string, &end, 10);
-	if (end != e->port_string && *end == '\0' && value <= 65535)
-		return (uint16_t)value;
-	struct servent *service = getservbyname(e->port_string, "tcp");
-	return service != NULL ? ntohs((uint16_t)service->s_port) : 0;
+	return e->port_number;
 }

@@ -6,7 +6,14 @@ set(DYLIB_CURRENT_VERSION "1.0.0")
 
 add_definitions(-DPRIVATE)
 
+include("${CMAKE_SOURCE_DIR}/cmake/darling_bybylang.cmake")
+darling_bybylang_add_object(BYBYLANG_NW_ENDPOINT_OBJECT BYBYLANG_NW_ENDPOINT_TARGET
+	ROOT "${CMAKE_SOURCE_DIR}/src/external/bybylang"
+	SOURCE "${CMAKE_SOURCE_DIR}/src/frameworks/Network/endpoint_port.bybylang"
+)
+
 add_darling_library(libnetwork
+	${BYBYLANG_NW_ENDPOINT_OBJECT}
 	src/nw/nw.m
 
 	src/nw/activity.m
@@ -113,6 +120,7 @@ add_darling_library(libnetwork
 
 	submodules/network_cmds/mptcp_client/conn_lib.c
 )
+add_dependencies(libnetwork ${BYBYLANG_NW_ENDPOINT_TARGET})
 make_fat(libnetwork)
 
 set_target_properties(libnetwork PROPERTIES
