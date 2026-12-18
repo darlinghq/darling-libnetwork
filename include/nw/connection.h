@@ -25,6 +25,7 @@
 
 #include <nw/base.h>
 #include <nw/establishment_report.h>
+#include <nw/data_transfer_report.h>
 
 #include <dispatch/dispatch.h>
 
@@ -110,7 +111,6 @@ void* nw_connection_copy_tcp_info(void);
 void* nw_connection_create_experimental_probe(void);
 void* nw_connection_create_experimental_probe_configuration_block_for_protocol(void);
 void* nw_connection_create_interface_status_monitor(void);
-void* nw_connection_create_new_data_transfer_report(void);
 void* nw_connection_create_with_client_id(void);
 void* nw_connection_create_with_connected_socket(void);
 void* nw_connection_create_with_connected_socket_and_parameters(void);
@@ -211,6 +211,9 @@ NW_RETURNS_RETAINED nw_connection_t NW_NON_NULL nw_connection_create(nw_endpoint
 
 void nw_connection_cancel(nw_connection_t NW_NON_NULL connection) NW_AVAILABLE_2018;
 void nw_connection_start(nw_connection_t NW_NON_NULL connection) NW_AVAILABLE_2018;
+NW_RETURNS_RETAINED nw_data_transfer_report_t NW_NON_NULL nw_connection_create_new_data_transfer_report(
+    nw_connection_t NW_NON_NULL connection);
+
 
 NW_RETURNS_RETAINED nw_endpoint_t NW_NON_NULL nw_connection_copy_endpoint(nw_connection_t NW_NON_NULL connection) NW_AVAILABLE_2018;
 

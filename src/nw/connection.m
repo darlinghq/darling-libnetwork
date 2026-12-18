@@ -91,7 +91,6 @@ DARLING_NW_STUB(nw_connection_copy_tcp_info);
 DARLING_NW_STUB(nw_connection_create_experimental_probe);
 DARLING_NW_STUB(nw_connection_create_experimental_probe_configuration_block_for_protocol);
 DARLING_NW_STUB(nw_connection_create_interface_status_monitor);
-DARLING_NW_STUB(nw_connection_create_new_data_transfer_report);
 DARLING_NW_STUB(nw_connection_create_with_client_id);
 DARLING_NW_STUB(nw_connection_create_with_connected_socket);
 DARLING_NW_STUB(nw_connection_create_with_connected_socket_and_parameters);
@@ -361,6 +360,7 @@ DARLING_NW_CLASS_STUB;
 }
 
 - (void)completeRx:(DarlingNWRx *)rx data:(NSData *)data complete:(bool)complete context:(nw_content_context_t)ctx domain:(nw_error_domain_t)domain code:(int)code {
+	transferCounts.received_application += data.length;
 	DarlingNWJob *job = [DarlingNWJob new];
 	job->kind = 2;
 	job->receiveCompletion = [rx->completion copy];
@@ -615,6 +615,9 @@ static int dns_code(int gai) {
 	establishmentReport = darling_nw_establishment_report_create(&establishmentMetrics, successful, preferred);
 	[(id)preferred release];
 	[(id)successful release];
+	socklen_t localLength = sizeof(transferLocalAddress);
+	if (getsockname(fd, (struct sockaddr *)&transferLocalAddress, &localLength) != 0)
+		transferLocalAddress.ss_family = AF_UNSPEC;
 	phase = PhaseReady;
 	[self moveTo:nw_connection_state_ready errorDomain:nw_error_domain_posix code:0];
 	[self pumpWrites];
@@ -717,6 +720,8 @@ static int dns_code(int gai) {
 		return n;
 	}
 	ssize_t n = recv(fd, buffer, length, 0);
+	if (n > 0)
+		transferCounts.received_transport += n;
 	if (n < 0) {
 		if (errno == EAGAIN || errno == EINTR)
 			return DARLING_IO_BLOCKED;
@@ -757,6 +762,7 @@ static int dns_code(int gai) {
 			// QUIRK: a datagram larger than the receive maximum is delivered in pieces: the first `maximum`
 			// bytes with is_complete false, the rest by the following receive. Not documented. Evidence:
 			// black-box observation on macOS 26.7.3 (tier 2). Test: nw_connection_udp (small maximum).
+			transferCounts.received_transport += n;
 			[rbuf appendBytes:scratch length:n];
 			NSUInteger take = MIN((NSUInteger)maximum, rbuf.length);
 			NSData *chunk = [rbuf subdataWithRange:NSMakeRange(0, take)];
@@ -848,6 +854,9 @@ static int dns_code(int gai) {
 				}
 				goto next;
 			}
+			transferCounts.sent_application += n;
+			if (tls == NULL)
+				transferCounts.sent_transport += n;
 			tx->offset += n;
 			if (udp)
 				break;

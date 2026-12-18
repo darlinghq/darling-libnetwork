@@ -23,6 +23,8 @@
 #include <nw/base.h>
 #include <nw/connection.h>
 #include <nw/internal/establishment_report.h>
+#include <nw/internal/data_transfer_report.h>
+#include <sys/socket.h>
 
 typedef struct darling_nw_tls *darling_nw_tls_t;
 
@@ -60,6 +62,9 @@ typedef struct darling_nw_tls *darling_nw_tls_t;
 	uint64_t preparingAt;
 	uint64_t socketAttemptAt;
 	uint64_t tlsHandshakeAt;
+	struct darling_nw_transfer_counts transferCounts;
+	struct sockaddr_storage transferLocalAddress;
+
 }
 
 @end
