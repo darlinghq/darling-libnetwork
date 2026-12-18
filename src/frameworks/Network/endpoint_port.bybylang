@@ -8,6 +8,9 @@
 # repository builds, fetches or references this file: for Darling it is
 # useless — it is kept only while I finish the compiler.
 #
+# The compiler that reads this file:
+# https://github.com/bobbyshop-vui/bybylang-micro-c
+#
 
 type
   DarlingEndpointIvars = object
