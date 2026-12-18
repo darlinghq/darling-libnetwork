@@ -22,6 +22,7 @@
 
 #include <nw/base.h>
 #include <nw/interface.h>
+#include <dispatch/dispatch.h>
 #include <stdint.h>
 
 _NW_OPAQUE(nw_data_transfer_report);
