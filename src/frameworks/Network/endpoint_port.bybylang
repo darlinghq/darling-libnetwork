@@ -11,6 +11,7 @@
 # The compiler that reads this file:
 # https://github.com/bobbyshop-vui/bybylang-micro-c
 #
+# Feel free to modify the C code while keeping the bybylang programming language as is; I will update it accordingly when I make my own changes.
 
 type
   DarlingEndpointIvars = object
