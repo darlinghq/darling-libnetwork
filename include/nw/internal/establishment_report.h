@@ -23,8 +23,37 @@
 #include <nw/base.h>
 #include <nw/establishment_report.h>
 
-@interface _NW_CONCRETE(nw_establishment_report)
+struct darling_nw_establishment_metrics {
+	uint64_t duration_ms;
+	uint64_t attempt_after_ms;
+	uint64_t resolution_ms;
+	uint64_t tcp_ms;
+	uint64_t tls_ms;
+	uint32_t previous_attempt_count;
+	uint32_t endpoint_count;
+	bool connected_tcp;
+	bool connected_tls;
+};
 
+@interface _NW_CONCRETE(nw_resolution_report) {
+@public
+	uint64_t duration_ms;
+	uint32_t endpoint_count;
+	nw_endpoint_t successful_endpoint;
+	nw_endpoint_t preferred_endpoint;
+}
 @end
+
+@interface _NW_CONCRETE(nw_establishment_report) {
+@public
+	struct darling_nw_establishment_metrics metrics;
+	nw_resolution_report_t resolution;
+}
+@end
+
+__attribute__((visibility("hidden"))) NW_RETURNS_RETAINED
+nw_establishment_report_t darling_nw_establishment_report_create(
+	const struct darling_nw_establishment_metrics *metrics,
+	nw_endpoint_t successful_endpoint, nw_endpoint_t preferred_endpoint);
 
 #endif // _NW_INTERNAL_ESTABLISHMENT_REPORT_H_

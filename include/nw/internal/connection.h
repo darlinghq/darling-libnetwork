@@ -22,6 +22,7 @@
 
 #include <nw/base.h>
 #include <nw/connection.h>
+#include <nw/internal/establishment_report.h>
 
 typedef struct darling_nw_tls *darling_nw_tls_t;
 
@@ -54,6 +55,11 @@ typedef struct darling_nw_tls *darling_nw_tls_t;
 	int rerrDomain, rerrCode;
 	uint8_t *scratch;
 	nw_content_context_t rxContext;
+	struct darling_nw_establishment_metrics establishmentMetrics;
+	nw_establishment_report_t establishmentReport;
+	uint64_t preparingAt;
+	uint64_t socketAttemptAt;
+	uint64_t tlsHandshakeAt;
 }
 
 @end

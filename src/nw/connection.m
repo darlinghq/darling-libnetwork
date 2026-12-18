@@ -26,6 +26,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #include <tls.h>
 #include <Security/SecureTransport.h>
@@ -66,7 +67,6 @@ __asm__(".globl _NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT\n"
 // The send completion that marks content as idempotent has no work to do when the send finishes.
 const nw_connection_send_completion_t _nw_connection_send_idempotent_content = ^(nw_error_t error) {};
 
-DARLING_NW_STUB(nw_connection_access_establishment_report);
 DARLING_NW_STUB(nw_connection_access_probe_connections);
 DARLING_NW_STUB(nw_connection_add_client_event);
 DARLING_NW_STUB(nw_connection_add_probe);
@@ -235,6 +235,12 @@ static void release_cleanup(id *object) {
 	[*object release];
 }
 
+static uint64_t monotonicMilliseconds(void) {
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
 enum {
 	PhaseIdle,
 	PhaseResolving,
@@ -268,6 +274,7 @@ DARLING_NW_CLASS_STUB;
 	[(id)parameters release];
 	[(id)lastError release];
 	[(id)rxContext release];
+	[(id)establishmentReport release];
 	[addresses release];
 	[receives release];
 	[sends release];
@@ -337,6 +344,8 @@ DARLING_NW_CLASS_STUB;
 
 - (void)moveTo:(nw_connection_state_t)state errorDomain:(nw_error_domain_t)domain code:(int)code {
 	nw_error_t error = code != 0 ? darling_nw_error_create(domain, code) : NULL;
+	if (state == nw_connection_state_waiting)
+		++establishmentMetrics.previous_attempt_count;
 	[(id)lastError release];
 	lastError = (state == nw_connection_state_waiting) ? (nw_error_t)[(id)error retain] : NULL;
 	[self deliverState:state error:error];
@@ -410,8 +419,21 @@ DARLING_NW_CLASS_STUB;
 			return;
 		started = true;
 	}
+	uint64_t startedAt = monotonicMilliseconds();
 	[self retain];
-	dispatch_async(io, ^{ [self begin]; [self release]; });
+	dispatch_async(io, ^{ [self beginAt:startedAt]; [self release]; });
+}
+
+- (void)accessEstablishmentReportOnQueue:(dispatch_queue_t)queue
+                                 block:(nw_establishment_report_access_block_t)block {
+	dispatch_retain(queue);
+	dispatch_async(io, ^{
+		// The Objective-C capture retains the snapshot through the callback on
+		// both runtimes, including when nw_establishment_report_t is a C pointer.
+		id snapshot = (id)establishmentReport;
+		dispatch_async(queue, ^{ block((nw_establishment_report_t)snapshot); });
+		dispatch_release(queue);
+	});
 }
 
 static int dns_code(int gai) {
@@ -422,9 +444,11 @@ static int dns_code(int gai) {
 	return DARLING_DNS_UNKNOWN;
 }
 
-- (void)begin {
+- (void)beginAt:(uint64_t)startedAt {
 	if (cancelled)
 		return;
+	preparingAt = monotonicMilliseconds();
+	establishmentMetrics.attempt_after_ms = preparingAt - startedAt;
 	[self moveTo:nw_connection_state_preparing errorDomain:nw_error_domain_posix code:0];
 	addresses = [NSMutableArray new];
 	if (nw_endpoint_get_type(endpoint) == nw_endpoint_type_address) {
@@ -444,7 +468,9 @@ static int dns_code(int gai) {
 		memset(&hints, 0, sizeof(hints));
 		hints.ai_family = AF_UNSPEC;
 		hints.ai_socktype = isUDP ? SOCK_DGRAM : SOCK_STREAM;
+		uint64_t resolvingAt = monotonicMilliseconds();
 		int rc = getaddrinfo(host, port, &hints, &list);
+		uint64_t resolutionMs = monotonicMilliseconds() - resolvingAt;
 		free(host);
 		free(port);
 		NSMutableArray *found = [NSMutableArray array];
@@ -453,13 +479,13 @@ static int dns_code(int gai) {
 		if (list != NULL)
 			freeaddrinfo(list);
 		dispatch_async(io, ^{
-			[self resolved:found error:rc];
+			[self resolved:found error:rc duration:resolutionMs];
 			[self release];
 		});
 	});
 }
 
-- (void)resolved:(NSArray *)found error:(int)rc {
+- (void)resolved:(NSArray *)found error:(int)rc duration:(uint64_t)duration {
 	if (cancelled)
 		return;
 	if (rc != 0 || found.count == 0) {
@@ -468,6 +494,8 @@ static int dns_code(int gai) {
 		[self moveTo:nw_connection_state_waiting errorDomain:nw_error_domain_dns code:dns_code(rc != 0 ? rc : EAI_NONAME)];
 		return;
 	}
+	establishmentMetrics.resolution_ms = duration;
+	establishmentMetrics.endpoint_count = (uint32_t)MIN(found.count, UINT32_MAX);
 	[addresses addObjectsFromArray:found];
 	[self tryNextAddress];
 }
@@ -486,6 +514,7 @@ static int dns_code(int gai) {
 		setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 		if (!udp && darling_nw_tcp_options_get_no_delay(darling_nw_parameters_get_transport_options(parameters)))
 			setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+		socketAttemptAt = monotonicMilliseconds();
 		int rc = connect(s, sa, (socklen_t)a.length);
 		if (rc != 0 && errno != EINPROGRESS) {
 			lastErrno = errno;
@@ -519,6 +548,10 @@ static int dns_code(int gai) {
 }
 
 - (void)connected {
+	if (!udp) {
+		establishmentMetrics.connected_tcp = true;
+		establishmentMetrics.tcp_ms = monotonicMilliseconds() - socketAttemptAt;
+	}
 	nw_protocol_options_t tlsOptions = darling_nw_parameters_get_tls(parameters);
 	if (udp || tlsOptions == NULL) {
 		[self becomeReady];
@@ -535,6 +568,7 @@ static int dns_code(int gai) {
 		[self failWithDomain:nw_error_domain_tls code:status];
 		return;
 	}
+	tlsHandshakeAt = monotonicMilliseconds();
 	phase = PhaseHandshaking;
 	[self handshakeStep];
 }
@@ -556,9 +590,11 @@ static int dns_code(int gai) {
 	darling_nw_tls_verify(tls, ^(bool trusted) {
 		dispatch_async(io, ^{
 			if (!cancelled && phase == PhaseVerifying) {
-				if (trusted)
+				if (trusted) {
+					establishmentMetrics.connected_tls = true;
+					establishmentMetrics.tls_ms = monotonicMilliseconds() - tlsHandshakeAt;
 					[self becomeReady];
-				else
+				} else
 					[self failWithDomain:nw_error_domain_tls code:errSSLXCertChainInvalid];
 			}
 			[self release];
@@ -567,6 +603,18 @@ static int dns_code(int gai) {
 }
 
 - (void)becomeReady {
+	establishmentMetrics.duration_ms = monotonicMilliseconds() - preparingAt;
+	nw_endpoint_t preferred = NULL, successful = NULL;
+	if (establishmentMetrics.endpoint_count != 0) {
+		NSData *preferredAddress = addresses.firstObject;
+		NSData *successfulAddress = addresses[addressIndex - 1];
+		preferred = nw_endpoint_create_address(preferredAddress.bytes);
+		successful = nw_endpoint_create_address(successfulAddress.bytes);
+	}
+	[(id)establishmentReport release];
+	establishmentReport = darling_nw_establishment_report_create(&establishmentMetrics, successful, preferred);
+	[(id)preferred release];
+	[(id)successful release];
 	phase = PhaseReady;
 	[self moveTo:nw_connection_state_ready errorDomain:nw_error_domain_posix code:0];
 	[self pumpWrites];
@@ -878,6 +926,11 @@ void nw_connection_set_state_changed_handler(nw_connection_t connection, nw_conn
 
 void nw_connection_start(nw_connection_t connection) {
 	[conn(connection) start];
+}
+
+void nw_connection_access_establishment_report(nw_connection_t connection, dispatch_queue_t queue,
+	nw_establishment_report_access_block_t block) {
+	[(NWConcrete_nw_connection *)connection accessEstablishmentReportOnQueue:queue block:block];
 }
 
 void nw_connection_cancel(nw_connection_t connection) {

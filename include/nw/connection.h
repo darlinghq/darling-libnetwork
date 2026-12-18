@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include <nw/base.h>
+#include <nw/establishment_report.h>
 
 #include <dispatch/dispatch.h>
 
@@ -69,7 +70,6 @@ typedef _NW_ENUM(unsigned int, nw_connection_state_t) {
 // generated stubs, for building Darling only: SDK consumers declare the
 // libnetwork functions they use themselves
 #ifdef DARLING
-void* nw_connection_access_establishment_report(void);
 void* nw_connection_access_probe_connections(void);
 void* nw_connection_add_client_event(void);
 void* nw_connection_add_probe(void);
@@ -217,6 +217,9 @@ NW_RETURNS_RETAINED nw_endpoint_t NW_NON_NULL nw_connection_copy_endpoint(nw_con
 void nw_connection_set_queue(nw_connection_t NW_NON_NULL connection, dispatch_queue_t NW_NON_NULL queue) NW_AVAILABLE_2018;
 
 #if _NW_BLOCKS
+	void nw_connection_access_establishment_report(nw_connection_t NW_NON_NULL connection,
+		dispatch_queue_t NW_NON_NULL queue,
+		nw_establishment_report_access_block_t NW_NON_NULL access_block);
 	void nw_connection_send(nw_connection_t NW_NON_NULL connection, dispatch_data_t NW_NULLABLE content, nw_content_context_t NW_NON_NULL context, bool is_complete, nw_connection_send_completion_t NW_NON_NULL completion) NW_AVAILABLE_2018;
 	void nw_connection_receive(nw_connection_t NW_NON_NULL connection, uint32_t minimum_incomplete_length, uint32_t maximum_length, nw_connection_receive_completion_t NW_NON_NULL completion) NW_AVAILABLE_2018;
 
