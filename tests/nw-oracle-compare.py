@@ -46,10 +46,15 @@ EXPECTED_DIFFERENCES = {
     "path_enumerate_gateways": ("platform",
         "Darling does not model routes, so it has no gateways; the system "
         "enumerates the current default gateways."),
-    "path_link_quality": ("oracle",
-        "nw_path_get_link_quality is API_AVAILABLE(macos(26.0)); this host runs "
-        "macOS 15.8.4 and its Network.framework does not export the symbol, so "
-        "only the Darling value can be observed."),
+    "path_link_quality": ("platform",
+        "nw_path_get_link_quality is API_AVAILABLE(macos(26.0)): a host before 26 does not "
+        "export it, so only the Darling value can be observed there, and on macOS 26 the "
+        "system reports good (30) where Darling does not model link quality and reports "
+        "unknown (0)."),
+    "monitor_create_with_type_loopback": ("platform",
+        "the system's path for a monitor that requires the loopback type holds two "
+        "interfaces on macOS 26.7.3, where Darling's snapshot holds only the loopback "
+        "interface; the status and the loopback use are the same."),
     "monitor_prohibit_all_types": ("platform",
         "Darling drops every interface whose type the monitor prohibits; the "
         "system keeps one tunnel interface (type other) in the snapshot even "
