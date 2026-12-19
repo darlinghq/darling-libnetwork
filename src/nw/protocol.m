@@ -17,7 +17,9 @@
  along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <dispatch/dispatch.h>
 #include <nw/protocol.h>
+#include <nw/internal/protocol_definition.h>
 #include <nw/internal/stubs.h>
 DARLING_NW_STUB(nw_protocol_can_join_existing);
 DARLING_NW_STUB_FUNCTION(nw_protocol_definition_t NW_NON_NULL, nw_protocol_copy_ip_definition, (void));
@@ -25,8 +27,20 @@ DARLING_NW_STUB(nw_protocol_copy_quic_connection_definition);
 DARLING_NW_STUB(nw_protocol_copy_quic_stream_definition);
 DARLING_NW_STUB(nw_protocol_copy_subdata);
 DARLING_NW_STUB(nw_protocol_copy_superdata);
-DARLING_NW_STUB_FUNCTION(nw_protocol_definition_t NW_NON_NULL, nw_protocol_copy_tcp_definition, (void));
-DARLING_NW_STUB_FUNCTION(nw_protocol_definition_t NW_NON_NULL, nw_protocol_copy_tls_definition, (void));
+nw_protocol_definition_t nw_protocol_copy_tcp_definition(void) {
+	static dispatch_once_t once;
+	static NWConcrete_nw_protocol_definition *definition;
+	dispatch_once(&once, ^{ definition = [NWConcrete_nw_protocol_definition new]; });
+	return (nw_protocol_definition_t)[definition retain];
+}
+
+nw_protocol_definition_t nw_protocol_copy_tls_definition(void) {
+	static dispatch_once_t once;
+	static NWConcrete_nw_protocol_definition *definition;
+	dispatch_once(&once, ^{ definition = [NWConcrete_nw_protocol_definition new]; });
+	return (nw_protocol_definition_t)[definition retain];
+}
+
 DARLING_NW_STUB_FUNCTION(nw_protocol_definition_t NW_NON_NULL, nw_protocol_copy_udp_definition, (void));
 DARLING_NW_STUB(nw_protocol_copy_ws_definition);
 DARLING_NW_STUB(nw_protocol_create);

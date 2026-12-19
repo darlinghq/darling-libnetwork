@@ -21,10 +21,25 @@
 #define _NW_INTERNAL_DATA_TRANSFER_REPORT_H_
 
 #include <nw/base.h>
+#include <nw/connection.h>
 #include <nw/data_transfer_report.h>
+#include <stdatomic.h>
 
-@interface _NW_CONCRETE(nw_data_transfer_report)
+struct darling_nw_transfer_counts {
+    uint64_t received_application;
+    uint64_t sent_application;
+    uint64_t received_transport;
+    uint64_t sent_transport;
+};
 
+@interface _NW_CONCRETE(nw_data_transfer_report) {
+@public
+    nw_connection_t connection;
+    struct darling_nw_transfer_counts counts;
+    nw_interface_t interface;
+    uint64_t duration_ms;
+    atomic_bool collected;
+}
 @end
 
 #endif // _NW_INTERNAL_DATA_TRANSFER_REPORT_H_
