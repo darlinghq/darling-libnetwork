@@ -119,8 +119,10 @@ function darling_nw_resolve_port(port: cstring): cint
   if port == nil or port[0] == '\0':
     return -1
 
-  let nameLength = int(stringLength(port))
-  var serviceName = newString(nameLength)
+  var nameLength = int(stringLength(port))
+  if nameLength > 2047:
+    nameLength = 2047
+  var serviceName = newString(2048)
   for index in 0..<nameLength:
     serviceName[index] = port[index].toLowerAscii
   let service = serviceByName(serviceName.cstring, "tcp")
@@ -204,7 +206,9 @@ function nw_endpoint_create_address(address: pointer): pointer {.cdecl, exportc:
   if ivars == nil or storage == nil:
     return nil
   ivars.endpointType = 1
-  let copyLength = min(int(source.sa_len), sizeof(ivars.address))
+  var copyLength = int(source.sa_len)
+  if copyLength > int(sizeof(ivars.address)):
+    copyLength = int(sizeof(ivars.address))
   if copyLength > 0:
     copyMem(addr ivars.address, address, copyLength)
 
