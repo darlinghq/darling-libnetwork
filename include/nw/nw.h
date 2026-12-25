@@ -75,6 +75,7 @@
 #include <nw/netcore.h>
 #include <nw/network_agent.h>
 #include <nw/network_proxy.h>
+#include <nw/proxy_config.h>
 #include <nw/networkd.h>
 #include <nw/nexus.h>
 #include <nw/pac_resolver.h>
