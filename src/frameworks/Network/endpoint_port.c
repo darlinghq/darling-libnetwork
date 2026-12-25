@@ -64,13 +64,16 @@ struct DarwinServent {
 	char *s_proto;
 };
 
+// Locates the ivars just after the isa pointer, or NULL for a NULL endpoint; Example (#bybylang): return cast[ptr DarlingEndpointIvars](cast[uint](endpoint) + uint(sizeof(pointer)))
 static struct DarlingEndpointIvars *darling_nw_endpoint_ivars(void *endpoint)
 {
 	if (endpoint == NULL)
 		return NULL;
+	// Example (#bybylang): cast[ptr DarlingEndpointIvars](cast[uint](endpoint) + uint(sizeof(pointer)))
 	return (struct DarlingEndpointIvars *)((uintptr_t)endpoint + sizeof(void *));
 }
 
+// Locates the extra bytes that follow the instance, where strings are stored; Example (#bybylang): return cast[ptr char](cast[uint](endpoint) + uint(classGetInstanceSize(cls)))
 static char *darling_nw_endpoint_storage(void *endpoint)
 {
 	void *cls = objc_getClass("NWConcrete_nw_endpoint");
@@ -78,10 +81,12 @@ static char *darling_nw_endpoint_storage(void *endpoint)
 
 	if (cls == NULL || endpoint == NULL)
 		return NULL;
+	// Example (#bybylang): let base = cast[uint](endpoint) + uint(classGetInstanceSize(cls))
 	base = (uintptr_t)endpoint + class_getInstanceSize(cls);
 	return (char *)base;
 }
 
+// Allocates an endpoint instance with extra bytes for its strings; Example (#bybylang): return classCreateInstance(cls, extraBytes)
 static void *darling_nw_endpoint_create(size_t extraBytes)
 {
 	void *cls = objc_getClass("NWConcrete_nw_endpoint");
@@ -91,8 +96,7 @@ static void *darling_nw_endpoint_create(size_t extraBytes)
 	return class_createInstance(cls, extraBytes);
 }
 
-/* The port as a decimal number, or -1 when the string is not one. Leading
-   whitespace and one sign are accepted; a value above 65535 is not. */
+// Parses a decimal port (leading whitespace, one sign, at most 65535), or -1; Example (#bybylang): while port[index] >= '0' and port[index] <= '9': value = value * 10 + digit
 static int darling_nw_parse_numeric_port(char *port)
 {
 	int index = 0;
@@ -101,9 +105,11 @@ static int darling_nw_parse_numeric_port(char *port)
 
 	if (port == NULL)
 		return -1;
+	// Example (#bybylang): while port[index] in {' ', '\t', '\n', '\r', '\v', '\f'}: index += 1
 	while (port[index] == ' ' || port[index] == '\t' || port[index] == '\n' ||
 	    port[index] == '\r' || port[index] == '\v' || port[index] == '\f')
 		index++;
+	// Example (#bybylang): if port[index] == '+': index += 1 elif port[index] == '-': negative = true; index += 1
 	if (port[index] == '+') {
 		index++;
 	} else if (port[index] == '-') {
@@ -113,8 +119,10 @@ static int darling_nw_parse_numeric_port(char *port)
 	if (port[index] < '0' || port[index] > '9')
 		return -1;
 	while (port[index] >= '0' && port[index] <= '9') {
+		// Example (#bybylang): let digit = cint(ord(port[index]) - ord('0'))
 		int digit = (int)port[index] - (int)'0';
 
+		// Example (#bybylang): if value > 6553 or (value == 6553 and digit > 5): return -1
 		if (value > 6553 || (value == 6553 && digit > 5))
 			return -1;
 		value = value * 10 + digit;
@@ -127,8 +135,7 @@ static int darling_nw_parse_numeric_port(char *port)
 	return value;
 }
 
-/* The port number, numerically or by service name, or -1. Service names are
-   matched case-insensitively, as getservbyname() expects them lowercased. */
+// Resolves a port number, numerically or by lowercased service name, or -1; Example (#bybylang): let service = serviceByName(serviceName.cstring, "tcp")
 static int darling_nw_resolve_port(char *port)
 {
 	char serviceName[2048];
@@ -145,16 +152,17 @@ static int darling_nw_resolve_port(char *port)
 	if ((long)nameLength > (long)(sizeof(serviceName) - 1))
 		nameLength = (long)(sizeof(serviceName) - 1);
 	memset(serviceName, 0, sizeof(serviceName));
+	// Example (#bybylang): for index in 0..<nameLength: serviceName[index] = port[index].toLowerAscii
 	for (index = 0; index < (long)nameLength; index++)
 		serviceName[index] = tolower((unsigned char)port[index]);
 	service = (struct DarwinServent *)getservbyname(serviceName, "tcp");
 	if (service == NULL)
 		return -1;
+	// Example (#bybylang): return int(networkToHostShort(uint16(service.s_port)))
 	return (int)ntohs((uint16_t)service->s_port);
 }
 
-/* The decimal port, NUL-terminated, written into destination; the number of
-   characters written, or 0 when there is none. */
+// Writes the decimal port NUL-terminated into destination and returns its length; Example (#bybylang): output[index] = digits[count - index - 1]
 static int darling_nw_write_port(uint16_t value, char *destination)
 {
 	char digits[5] = {0};
@@ -168,6 +176,7 @@ static int darling_nw_write_port(uint16_t value, char *destination)
 		output[1] = '\0';
 		return 1;
 	}
+	// Example (#bybylang): while remaining > 0: digits[count] = char(ord('0') + remaining mod 10); remaining = remaining div 10
 	while (remaining > 0) {
 		digits[count] = (char)((int)'0' + (int)(remaining % 10));
 		count++;
@@ -179,6 +188,7 @@ static int darling_nw_write_port(uint16_t value, char *destination)
 	return count;
 }
 
+// Creates a host endpoint from a hostname and a numeric or service-name port, or NULL if invalid; Example (#bybylang): ivars.endpointType = 2; ivars.portNumber = uint16(portValue); copyMem(storage, hostname, hostnameLength + 1)
 void *nw_endpoint_create_host(char *hostname, char *port)
 {
 	struct DarwinSockaddrIn *address4;
@@ -203,6 +213,7 @@ void *nw_endpoint_create_host(char *hostname, char *port)
 		return NULL;
 
 	/* The hostname, its NUL, the port and its NUL. */
+	// Example (#bybylang): let extraBytes = csize_t(hostnameLength + portLength + 2)
 	extraBytes = (size_t)(hostnameLength + portLength + 2);
 	endpoint = darling_nw_endpoint_create(extraBytes);
 	if (endpoint == NULL)
@@ -216,11 +227,13 @@ void *nw_endpoint_create_host(char *hostname, char *port)
 	ivars->portNumber = (uint16_t)portValue;
 	ivars->hostname = storage;
 	memcpy(storage, hostname, (size_t)hostnameLength + 1);
+	// Example (#bybylang): ivars.portString = cast[cstring](cast[uint](storage) + uint(hostnameLength + 1))
 	ivars->portString = (char *)((uintptr_t)storage + (uintptr_t)(hostnameLength + 1));
 	memcpy(ivars->portString, &portText[0], (size_t)portLength + 1);
 
 	/* A numeric hostname fills in the address as well. */
 	address4 = (struct DarwinSockaddrIn *)&ivars->address;
+	// Example (#bybylang): if inetPton(2, hostname, addr address4.sin_addr) == 1: ivars.endpointType = 1
 	if (inet_pton(AF_INET, hostname, &address4->sin_addr) == 1) {
 		address4->sin_len = (uint8_t)sizeof(struct DarwinSockaddrIn);
 		address4->sin_family = AF_INET;
@@ -238,6 +251,7 @@ void *nw_endpoint_create_host(char *hostname, char *port)
 	return endpoint;
 }
 
+// Creates an address endpoint from a sockaddr, or NULL for a NULL address; Example (#bybylang): ivars.endpointType = 1; copyMem(addr ivars.address, address, copyLength); ivars.portNumber = networkToHostShort(address4.sin_port)
 void *nw_endpoint_create_address(void *address)
 {
 	struct DarlingEndpointIvars *ivars;
@@ -263,6 +277,7 @@ void *nw_endpoint_create_address(void *address)
 
 	ivars->endpointType = 1;
 	copyLength = (long long)source->sa_len;
+	// Example (#bybylang): if copyLength > int(sizeof(ivars.address)): copyLength = int(sizeof(ivars.address))
 	if (copyLength > (long long)sizeof(ivars->address))
 		copyLength = (long long)sizeof(ivars->address);
 	if (copyLength > 0)
@@ -273,6 +288,7 @@ void *nw_endpoint_create_address(void *address)
 	family = (int)source->sa_family;
 	if (copyLength > 0)
 		family = (int)((struct DarwinSockaddr *)&ivars->address)->sa_family;
+	// Example (#bybylang): if family == 2: ivars.portNumber = networkToHostShort(address4.sin_port)
 	if (family == AF_INET)
 		ivars->portNumber = ntohs(address4->sin_port);
 	else if (family == AF_INET6)
@@ -282,6 +298,7 @@ void *nw_endpoint_create_address(void *address)
 
 	if (family == AF_INET || family == AF_INET6) {
 		/* The printable port sits after the 46-byte hostname region. */
+		// Example (#bybylang): let portLength = darling_nw_write_port(ivars.portNumber, cast[ptr char](cast[uint](storage) + 46))
 		portLength = darling_nw_write_port(ivars->portNumber, (char *)((uintptr_t)storage + 46));
 		if (portLength > 0) {
 			ivars->portString = (char *)((uintptr_t)storage + 46);
@@ -294,6 +311,7 @@ void *nw_endpoint_create_address(void *address)
 	return endpoint;
 }
 
+// Returns the endpoint type (address=1, host=2), or 0 for a NULL endpoint; Example (#bybylang): return ivars.endpointType
 int nw_endpoint_get_type(void *endpoint)
 {
 	struct DarlingEndpointIvars *ivars = darling_nw_endpoint_ivars(endpoint);
@@ -303,6 +321,7 @@ int nw_endpoint_get_type(void *endpoint)
 	return ivars->endpointType;
 }
 
+// Returns the hostname owned by the endpoint, or NULL if there is none; Example (#bybylang): return ivars.hostname
 char *nw_endpoint_get_hostname(void *endpoint)
 {
 	struct DarlingEndpointIvars *ivars = darling_nw_endpoint_ivars(endpoint);
@@ -312,6 +331,7 @@ char *nw_endpoint_get_hostname(void *endpoint)
 	return ivars->hostname;
 }
 
+// Returns a malloc'd copy of the port string of an address or host endpoint, else NULL; Example (#bybylang): return strdup(ivars.portString)
 char *nw_endpoint_copy_port_string(void *endpoint)
 {
 	struct DarlingEndpointIvars *ivars = darling_nw_endpoint_ivars(endpoint);
@@ -322,12 +342,14 @@ char *nw_endpoint_copy_port_string(void *endpoint)
 	return strdup(ivars->portString);
 }
 
+// Always NULL: no tracker database is implemented; Example (#bybylang): return nil
 char *nw_endpoint_get_known_tracker_name(void *endpoint)
 {
 	(void)endpoint;
 	return NULL;
 }
 
+// Returns the stored sockaddr of an address endpoint, else NULL; Example (#bybylang): return addr ivars.address
 void *nw_endpoint_get_address(void *endpoint)
 {
 	struct DarlingEndpointIvars *ivars = darling_nw_endpoint_ivars(endpoint);
@@ -337,6 +359,7 @@ void *nw_endpoint_get_address(void *endpoint)
 	return &ivars->address;
 }
 
+// Returns a malloc'd printable IPv4/IPv6 address of an address endpoint, else NULL; Example (#bybylang): inetNtop(family, addr address4.sin_addr, text, 46)
 char *nw_endpoint_copy_address_string(void *endpoint)
 {
 	struct DarwinSockaddrIn *address4;
@@ -359,9 +382,11 @@ char *nw_endpoint_copy_address_string(void *endpoint)
 	} else {
 		return NULL;
 	}
+	// Example (#bybylang): return strdup(text)
 	return strdup(&text[0]);
 }
 
+// Returns the port number in host byte order, or 0 for a NULL endpoint; Example (#bybylang): return ivars.portNumber
 uint16_t nw_endpoint_get_port(void *endpoint)
 {
 	struct DarlingEndpointIvars *ivars = darling_nw_endpoint_ivars(endpoint);
