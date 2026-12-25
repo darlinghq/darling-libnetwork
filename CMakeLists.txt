@@ -85,6 +85,7 @@ add_darling_library(libnetwork
 	src/nw/protocol_transform.m
 	src/nw/protocol.m
 	src/nw/proxy.m
+	src/nw/proxy_config.m
 	src/nw/queue.m
 	src/nw/quic.m
 	src/nw/read_request.m
