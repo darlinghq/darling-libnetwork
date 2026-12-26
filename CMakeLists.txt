@@ -7,6 +7,7 @@ set(DYLIB_CURRENT_VERSION "1.0.0")
 add_definitions(-DPRIVATE)
 
 add_darling_library(libnetwork
+	src/frameworks/Network/endpoint_port.c
 	src/nw/nw.m
 
 	src/nw/activity.m
