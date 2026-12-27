@@ -23,7 +23,11 @@
 #include <nw/base.h>
 #include <nw/protocol_stack.h>
 
-@interface _NW_CONCRETE(nw_protocol_stack)
+@interface _NW_CONCRETE(nw_protocol_stack) {
+@public
+	nw_protocol_options_t transport;
+	NSMutableArray *application; // options objects, from the application down to the transport
+}
 
 @end
 

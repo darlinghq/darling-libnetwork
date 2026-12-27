@@ -40,6 +40,7 @@ nw_error_t darling_nw_error_create(nw_error_domain_t domain, int code);
 // A +1 options object for a built-in transport protocol, and the protocol of such an object (0 if it is another kind).
 nw_protocol_options_t darling_nw_protocol_options_create(int protocol);
 int darling_nw_protocol_options_protocol(nw_protocol_options_t options);
+bool darling_nw_protocol_options_is_tls(nw_protocol_options_t options);
 void darling_nw_protocol_options_set_no_delay(nw_protocol_options_t options, bool no_delay);
 bool darling_nw_tcp_options_get_no_delay(nw_protocol_options_t options);
 

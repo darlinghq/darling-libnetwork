@@ -24,18 +24,50 @@
 
 DARLING_NW_CLASS_STUB;
 
+- (instancetype)init {
+	self = [super init];
+	application = [NSMutableArray new];
+	return self;
+}
+
+- (void)dealloc {
+	[(id)transport release];
+	[application release];
+	[super dealloc];
+}
+
 @end
 
 DARLING_NW_STUB(nw_protocol_stack_append_application_protocol);
-DARLING_NW_STUB_VOID_FUNCTION(nw_protocol_stack_clear_application_protocols, (nw_protocol_stack_t NW_NON_NULL stack));
 DARLING_NW_STUB(nw_protocol_stack_copy_application_protocols);
 DARLING_NW_STUB_FUNCTION(nw_protocol_options_t NW_NULLABLE, nw_protocol_stack_copy_internet_protocol, (nw_protocol_stack_t NW_NON_NULL stack));
-DARLING_NW_STUB_FUNCTION(nw_protocol_options_t NW_NULLABLE, nw_protocol_stack_copy_transport_protocol, (nw_protocol_stack_t NW_NON_NULL stack));
 DARLING_NW_STUB(nw_protocol_stack_create_empty);
 DARLING_NW_STUB(nw_protocol_stack_includes_protocol);
-DARLING_NW_STUB_VOID_FUNCTION(nw_protocol_stack_iterate_application_protocols, (nw_protocol_stack_t NW_NON_NULL stack, NW_NOESCAPE nw_protocol_stack_iterate_protocols_block_t NW_NON_NULL iterate_block));
-DARLING_NW_STUB_VOID_FUNCTION(nw_protocol_stack_prepend_application_protocol, (nw_protocol_stack_t NW_NON_NULL stack, nw_protocol_options_t NW_NON_NULL protocol));
 DARLING_NW_STUB(nw_protocol_stack_remove_protocol);
 DARLING_NW_STUB(nw_protocol_stack_set_application_protocols);
 DARLING_NW_STUB(nw_protocol_stack_set_internet_protocol);
-DARLING_NW_STUB_VOID_FUNCTION(nw_protocol_stack_set_transport_protocol, (nw_protocol_stack_t NW_NON_NULL stack, nw_protocol_options_t NW_NON_NULL protocol));
+
+static NWConcrete_nw_protocol_stack *concrete(nw_protocol_stack_t stack) { return (NWConcrete_nw_protocol_stack *)stack; }
+
+void nw_protocol_stack_clear_application_protocols(nw_protocol_stack_t stack) {
+	[concrete(stack)->application removeAllObjects];
+}
+
+void nw_protocol_stack_prepend_application_protocol(nw_protocol_stack_t stack, nw_protocol_options_t protocol) {
+	[concrete(stack)->application insertObject:(id)protocol atIndex:0];
+}
+
+void nw_protocol_stack_iterate_application_protocols(nw_protocol_stack_t stack, nw_protocol_stack_iterate_protocols_block_t iterate_block) {
+	for (id protocol in concrete(stack)->application)
+		iterate_block((nw_protocol_options_t)protocol);
+}
+
+nw_protocol_options_t nw_protocol_stack_copy_transport_protocol(nw_protocol_stack_t stack) {
+	return (nw_protocol_options_t)[(id)concrete(stack)->transport retain];
+}
+
+void nw_protocol_stack_set_transport_protocol(nw_protocol_stack_t stack, nw_protocol_options_t protocol) {
+	[(id)protocol retain];
+	[(id)concrete(stack)->transport release];
+	concrete(stack)->transport = protocol;
+}
