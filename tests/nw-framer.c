@@ -399,12 +399,61 @@ static void test_handshake(void) {
 	end();
 }
 
+static void test_wakeup(void) {
+	__block nw_framer_t running;
+	__block struct timeval scheduled, woken;
+	nw_protocol_definition_t definition = nw_framer_create_definition("wakeup", 0, ^nw_framer_start_result_t(nw_framer_t framer) {
+		running = framer;
+		nw_retain(framer);
+		nw_framer_set_wakeup_handler(framer, ^(nw_framer_t framer) { gettimeofday(&woken, NULL); event("wakeup"); });
+		nw_framer_schedule_wakeup(framer, 50);
+		return nw_framer_start_result_ready;
+	});
+	begin(false, 1, &definition);
+	CHECK(wait_until(^bool { return strcmp(events, "wakeup ") == 0; }), "a wakeup");
+	nw_framer_async(running, ^{
+		gettimeofday(&scheduled, NULL);
+		nw_framer_schedule_wakeup(running, 50);
+		nw_framer_schedule_wakeup(running, 300);
+	});
+	CHECK(wait_until(^bool { return strcmp(events, "wakeup wakeup ") == 0; }), "a second wakeup");
+	long elapsed = (woken.tv_sec - scheduled.tv_sec) * 1000 + (woken.tv_usec - scheduled.tv_usec) / 1000;
+	CHECK(elapsed >= 299 && elapsed < 2000, "scheduling again replaces the time");
+	nw_framer_async(running, ^{
+		nw_framer_schedule_wakeup(running, 50);
+		nw_framer_schedule_wakeup(running, NW_FRAMER_WAKEUP_TIME_FOREVER);
+	});
+	usleep(200000);
+	CHECK(strcmp(events, "wakeup wakeup ") == 0, "forever cancels the wakeup");
+	nw_framer_async(running, ^{
+		nw_framer_schedule_wakeup(running, 50);
+		usleep(100000);
+		nw_framer_schedule_wakeup(running, NW_FRAMER_WAKEUP_TIME_FOREVER);
+	});
+	usleep(300000);
+	CHECK(strcmp(events, "wakeup wakeup ") == 0, "also when its time has passed, but the handler has not run");
+	nw_framer_async(running, ^{ nw_framer_schedule_wakeup(running, 100); });
+	end();
+	usleep(300000);
+	CHECK(strcmp(events, "wakeup wakeup ") == 0, "no wakeup after the connection is gone");
+	nw_framer_async(running, ^{
+		nw_framer_write_output(running, (const uint8_t *)"x", 1);
+		nw_framer_schedule_wakeup(running, 10);
+		event("async");
+	});
+	usleep(200000);
+	CHECK(strcmp(events, "wakeup wakeup async ") == 0, "a block still runs then, but the framer does nothing any more");
+	nw_release(running);
+}
+
 static void fail_case(bool handshake, int code, nw_connection_state_t state, int domain, int expected, const char *text) {
 	nw_protocol_definition_t definition = nw_framer_create_definition("fail", 0, ^nw_framer_start_result_t(nw_framer_t framer) {
 		nw_framer_set_input_handler(framer, ^size_t(nw_framer_t framer) {
 			nw_framer_mark_failed_with_error(framer, code);
 			return 0;
 		});
+		nw_framer_set_stop_handler(framer, ^bool(nw_framer_t framer) { event("stop"); return true; });
+		nw_framer_set_cleanup_handler(framer, ^(nw_framer_t framer) { event("cleanup"); });
 		return handshake ? nw_framer_start_result_will_mark_ready : nw_framer_start_result_ready;
 	});
 	received_t r;
@@ -414,6 +463,7 @@ static void fail_case(bool handshake, int code, nw_connection_state_t state, int
 	write(peer, "x", 1);
 	CHECK(state_is(state) && stateDomain == domain && stateCode == expected, text);
 	CHECK(finished(&r) && r.null && r.code == code, "the receive ends with the error of the framer");
+	CHECK(strcmp(events, "cleanup ") == 0, "a framer that has failed is not asked to stop, only to clean up");
 	end();
 }
 static void test_fail(void) {
@@ -513,6 +563,119 @@ static void test_cancel(void) {
 	close(peer);
 }
 
+static void test_stop(void) {
+	char byte;
+	nw_protocol_definition_t definition = nw_framer_create_definition("stop", 0, ^nw_framer_start_result_t(nw_framer_t framer) {
+		nw_framer_set_stop_handler(framer, ^bool(nw_framer_t framer) {
+			event("stop");
+			nw_framer_write_output(framer, (const uint8_t *)"BYE", 3);
+			nw_framer_schedule_wakeup(framer, 200);
+			return false;
+		});
+		nw_framer_set_wakeup_handler(framer, ^(nw_framer_t framer) {
+			nw_framer_write_output(framer, (const uint8_t *)"END", 3);
+			nw_framer_mark_failed_with_error(framer, 0);
+		});
+		nw_framer_set_cleanup_handler(framer, ^(nw_framer_t framer) { event("cleanup"); });
+		return nw_framer_start_result_ready;
+	});
+	begin(false, 1, &definition);
+	CHECK(state_is(nw_connection_state_ready), "ready");
+	nw_connection_cancel(connection);
+	CHECK(peer_gets("BYE", 3) && peer_gets("END", 3) && read(peer, &byte, 1) == 0, "a framer finishes the connection after it is cancelled");
+	CHECK(wait_until(^bool { return strcmp(events, "stop cleanup ") == 0; }), "stop, then cleanup");
+	CHECK(state_is(nw_connection_state_cancelled), "cancelled");
+	close(peer);
+	begin(false, 1, &definition);
+	CHECK(state_is(nw_connection_state_ready), "ready");
+	nw_connection_force_cancel(connection);
+	CHECK(state_is(nw_connection_state_cancelled), "cancelled by force");
+	CHECK(wait_until(^bool { return strcmp(events, "cleanup ") == 0; }), "without asking the framer to stop");
+	close(peer);
+}
+
+static nw_protocol_definition_t goodbye_definition(const char *name, bool fails) {
+	return nw_framer_create_definition(name, 0, ^nw_framer_start_result_t(nw_framer_t framer) {
+		nw_framer_pass_through_output(framer);
+		nw_framer_set_input_handler(framer, ^size_t(nw_framer_t framer) { nw_framer_mark_failed_with_error(framer, EPROTO); return 0; });
+		if (!fails)
+			nw_framer_pass_through_input(framer);
+		nw_framer_set_stop_handler(framer, ^bool(nw_framer_t framer) {
+			event(name);
+			nw_framer_write_output(framer, (const uint8_t *)name, strlen(name));
+			return true;
+		});
+		nw_framer_set_cleanup_handler(framer, ^(nw_framer_t framer) { event("cleanup"); });
+		return nw_framer_start_result_ready;
+	});
+}
+
+static void test_goodbye(void) {
+	static char big[20000000];
+	nw_protocol_definition_t definitions[2] = { goodbye_definition("low", false), goodbye_definition("top", true) };
+	begin(false, 2, definitions);
+	CHECK(state_is(nw_connection_state_ready), "ready");
+	write(peer, "x", 1);
+	CHECK(state_is(nw_connection_state_failed), "failed");
+	CHECK(peer_gets("low", 3), "when one framer fails, the peer gets the last output of the other");
+	CHECK(strcmp(events, "low cleanup cleanup ") == 0, "only the other one is asked to stop, and both clean up once");
+	end();
+	CHECK(strcmp(events, "low cleanup cleanup ") == 0, "nothing more when the failed connection is cancelled");
+
+	begin(false, 1, definitions);
+	CHECK(state_is(nw_connection_state_ready), "ready");
+	nw_connection_send(connection, dispatch_data_create(big, sizeof(big), NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT), MESSAGE, true, ^(nw_error_t error) {});
+	usleep(100000);
+	nw_connection_cancel(connection);
+	CHECK(wait_until(^bool { return strcmp(events, "low cleanup ") == 0; }), "a peer that does not read cannot hold a cancelled connection");
+	CHECK(state_is(nw_connection_state_cancelled), "cancelled");
+	close(peer);
+}
+
+// For Darling only, when it is named: on macOS 26.7.3 the second cancel does nothing.
+static void test_force_after_stop(void) {
+	char byte;
+	nw_protocol_definition_t definition = nw_framer_create_definition("unfinished", 0, ^nw_framer_start_result_t(nw_framer_t framer) {
+		nw_framer_set_stop_handler(framer, ^bool(nw_framer_t framer) { event("stop"); return false; });
+		nw_framer_set_cleanup_handler(framer, ^(nw_framer_t framer) { event("cleanup"); });
+		return nw_framer_start_result_ready;
+	});
+	begin(false, 1, &definition);
+	CHECK(state_is(nw_connection_state_ready), "ready");
+	nw_connection_cancel(connection);
+	CHECK(state_is(nw_connection_state_cancelled) && peer_gets_nothing() && strcmp(events, "stop ") == 0, "the framer has not finished");
+	nw_connection_force_cancel(connection);
+	CHECK(read(peer, &byte, 1) == 0, "force_cancel does not wait for it");
+	CHECK(wait_until(^bool { return strcmp(events, "stop cleanup ") == 0; }), "and cleans up");
+	close(peer);
+}
+
+static void test_accessors(void) {
+	__block nw_endpoint_t remote, local;
+	__block nw_parameters_t parameters;
+	__block nw_protocol_options_t options;
+	__block int protocols = 0;
+	nw_protocol_definition_t definition = nw_framer_create_definition("accessors", 0, ^nw_framer_start_result_t(nw_framer_t framer) {
+		remote = nw_framer_copy_remote_endpoint(framer);
+		local = nw_framer_copy_local_endpoint(framer);
+		parameters = nw_framer_copy_parameters(framer);
+		options = nw_framer_copy_options(framer);
+		return nw_framer_start_result_ready;
+	});
+	struct sockaddr_in here, there;
+	socklen_t length = sizeof(here);
+	begin(false, 1, &definition);
+	CHECK(state_is(nw_connection_state_ready), "ready");
+	getsockname(peer, (struct sockaddr *)&here, &length);
+	getpeername(peer, (struct sockaddr *)&there, &length);
+	CHECK(nw_endpoint_get_type(remote) == nw_endpoint_type_address && nw_endpoint_get_port(remote) == ntohs(here.sin_port), "the remote endpoint");
+	CHECK(nw_endpoint_get_type(local) == nw_endpoint_type_address && nw_endpoint_get_port(local) == ntohs(there.sin_port), "the local endpoint");
+	nw_protocol_stack_iterate_application_protocols(nw_parameters_copy_default_protocol_stack(parameters), ^(nw_protocol_options_t protocol) { protocols++; });
+	CHECK(protocols == 1, "the parameters of the connection");
+	CHECK(nw_protocol_definition_is_equal(nw_protocol_options_copy_definition(options), definition), "the options of the framer");
+	end();
+}
+
 static void test_two(void) {
 	nw_protocol_definition_t definitions[2] = { length_definition("low"), length_definition("top") };
 	received_t r;
@@ -524,6 +687,36 @@ static void test_two(void) {
 	write(peer, "\x02\x04" "a\x03" "bcd", 7);
 	nw_connection_receive_message(connection, completion(&r, definitions[1]));
 	CHECK(receive_is(&r, "abcd", true) && r.value == 4, "input goes through both, whatever the lower messages are");
+	end();
+}
+
+static void test_prepend(void) {
+	nw_protocol_definition_t upper = length_definition("upper");
+	__block bool added = false, late = true;
+	nw_protocol_definition_t definition = nw_framer_create_definition("lower", 0, ^nw_framer_start_result_t(nw_framer_t framer) {
+		event("lower");
+		nw_framer_pass_through_output(framer);
+		nw_framer_set_input_handler(framer, ^size_t(nw_framer_t framer) {
+			nw_framer_parse_input(framer, 1, 1, NULL, ^size_t(uint8_t *buffer, size_t count, bool complete) { return count; });
+			added = nw_framer_prepend_application_protocol(framer, nw_framer_create_options(upper));
+			nw_framer_pass_through_input(framer);
+			nw_framer_mark_ready(framer);
+			late = nw_framer_prepend_application_protocol(framer, nw_framer_create_options(upper));
+			return 0;
+		});
+		return nw_framer_start_result_will_mark_ready;
+	});
+	received_t r;
+	begin(false, 1, &definition);
+	send_text("up", MESSAGE, true);
+	CHECK(peer_gets_nothing() && strcmp(events, "lower ") == 0, "only the lower protocol runs at first");
+	write(peer, "!", 1);
+	CHECK(state_is(nw_connection_state_ready), "ready");
+	CHECK(added && !late, "a protocol can be added until the framer is ready");
+	CHECK(peer_gets("\x02up", 3), "output goes through the added protocol");
+	write(peer, "\x02hi", 3);
+	nw_connection_receive_message(connection, completion(&r, upper));
+	CHECK(receive_is(&r, "hi", true) && r.value == 2, "input goes through the added protocol");
 	end();
 }
 
@@ -590,9 +783,10 @@ static void test_datagram_error(void) {
 static struct { const char *name; void (*run)(void); bool onlyByName; } tests[] = {
 	{ "input", test_input }, { "output", test_output }, { "parse", test_parse },
 	{ "end-of-stream", test_end_of_stream }, { "pass-through", test_pass_through }, { "handshake", test_handshake },
-	{ "fail", test_fail }, { "last-words", test_last_words }, { "messages", test_messages }, { "cancel", test_cancel },
-	{ "two", test_two }, { "udp", test_udp },
-	{ "datagram-error", test_datagram_error, true },
+	{ "wakeup", test_wakeup }, { "fail", test_fail }, { "last-words", test_last_words }, { "messages", test_messages },
+	{ "stop", test_stop }, { "goodbye", test_goodbye }, { "accessors", test_accessors }, { "cancel", test_cancel },
+	{ "two", test_two }, { "prepend", test_prepend }, { "udp", test_udp },
+	{ "datagram-error", test_datagram_error, true }, { "force-after-stop", test_force_after_stop, true },
 };
 
 int main(int argc, char **argv) {

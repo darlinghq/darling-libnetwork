@@ -29,9 +29,17 @@
 @interface _NW_CONCRETE(nw_framer) {
 @public
 	NWConcrete_nw_connection *connection; // not retained; NULL once the connection has let go of the framer
+	dispatch_queue_t queue;
 	nw_protocol_options_t options;
+	// Of the connection. They stay valid for the cleanup handler, when it is gone.
+	nw_parameters_t parameters;
+	nw_endpoint_t remote, local;
 	nw_framer_input_handler_t inputHandler;
 	nw_framer_output_handler_t outputHandler;
+	nw_framer_wakeup_handler_t wakeupHandler;
+	nw_framer_stop_handler_t stopHandler;
+	nw_framer_cleanup_handler_t cleanupHandler;
+	dispatch_source_t wakeupTimer;
 	bool started, ready, stopped;
 
 	NSMutableData *input; // received and, from inputOffset on, not parsed yet
@@ -54,6 +62,7 @@
 - (void)input:(NSData *)data complete:(bool)complete;
 - (void)endInput;
 - (void)output:(NSData *)data message:(nw_framer_message_t)message complete:(bool)complete;
+- (void)stop;
 - (void)detach;
 
 @end

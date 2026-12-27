@@ -25,18 +25,8 @@
 #include <nw/internal/stubs.h>
 #include "darling_internal.h"
 
-DARLING_NW_STUB(nw_framer_async);
-DARLING_NW_STUB(nw_framer_copy_local_endpoint);
-DARLING_NW_STUB(nw_framer_copy_options);
-DARLING_NW_STUB(nw_framer_copy_parameters);
-DARLING_NW_STUB(nw_framer_copy_remote_endpoint);
 DARLING_NW_STUB(nw_framer_message_copy_original_message);
 DARLING_NW_STUB(nw_framer_message_create_reply);
-DARLING_NW_STUB(nw_framer_prepend_application_protocol);
-DARLING_NW_STUB(nw_framer_schedule_wakeup);
-DARLING_NW_STUB(nw_framer_set_cleanup_handler);
-DARLING_NW_STUB(nw_framer_set_stop_handler);
-DARLING_NW_STUB(nw_framer_set_wakeup_handler);
 
 // A value of a message or of an options object: a pointer with an optional block that disposes of it, or an object.
 @interface DarlingNWValue : NSObject {
@@ -86,6 +76,11 @@ DARLING_NW_CLASS_STUB;
 	self = [super init];
 	options = (nw_protocol_options_t)[(id)o retain];
 	connection = c;
+	parameters = (nw_parameters_t)[(id)c->parameters retain];
+	remote = [c copyRemoteAddress];
+	local = [c copyLocalAddress];
+	queue = c->io;
+	dispatch_retain(queue);
 	input = [NSMutableData new];
 	inputEnds = [NSMutableIndexSet new];
 	return self;
@@ -93,9 +88,13 @@ DARLING_NW_CLASS_STUB;
 
 - (void)dealloc {
 	[(id)options release];
+	[(id)parameters release];
+	[(id)remote release];
+	[(id)local release];
 	[(id)pendingMessage release];
 	[input release];
 	[inputEnds release];
+	dispatch_release(queue);
 	[super dealloc];
 }
 
@@ -201,12 +200,40 @@ DARLING_NW_CLASS_STUB;
 		[connection framer:self send:data];
 }
 
+// Asks the framer once. A stop handler that returns false finishes later, with nw_framer_mark_failed_with_error.
+- (void)stop {
+	if (stopped || !started)
+		return;
+	nw_framer_stop_handler_t handler = stopHandler;
+	stopHandler = nil;
+	if (handler == nil || handler((nw_framer_t)self))
+		stopped = true;
+	[handler release];
+}
+
+- (void)wakeup {
+	nw_framer_wakeup_handler_t handler = [wakeupHandler retain];
+	if (handler != nil && !stopped)
+		handler((nw_framer_t)self);
+	[handler release];
+}
+
 - (void)detach {
 	connection = nil;
+	if (wakeupTimer != NULL) {
+		dispatch_source_cancel(wakeupTimer);
+		dispatch_release(wakeupTimer);
+		wakeupTimer = NULL;
+	}
+	if (cleanupHandler != nil)
+		cleanupHandler((nw_framer_t)self);
 	// The handlers usually hold the framer, so they have to go for it to be released.
-	id handlers[] = { inputHandler, outputHandler };
+	id handlers[] = { inputHandler, outputHandler, wakeupHandler, stopHandler, cleanupHandler };
 	inputHandler = nil;
 	outputHandler = nil;
+	wakeupHandler = nil;
+	stopHandler = nil;
+	cleanupHandler = nil;
 	for (size_t i = 0; i < sizeof(handlers) / sizeof(handlers[0]); i++)
 		[handlers[i] release];
 }
@@ -292,9 +319,17 @@ id nw_framer_message_copy_object_value(nw_framer_message_t message, const char *
 
 SETTER(input, inputHandler)
 SETTER(output, outputHandler)
+SETTER(wakeup, wakeupHandler)
+SETTER(stop, stopHandler)
+SETTER(cleanup, cleanupHandler)
 
 void nw_framer_mark_ready(nw_framer_t framer) {
 	concrete(framer)->ready = true;
+}
+
+bool nw_framer_prepend_application_protocol(nw_framer_t framer, nw_protocol_options_t protocol_options) {
+	NWConcrete_nw_framer *f = concrete(framer);
+	return !f->ready && !f->stopped && [f->connection framer:f prepend:protocol_options];
 }
 
 void nw_framer_mark_failed_with_error(nw_framer_t framer, int error_code) {
@@ -395,4 +430,47 @@ bool nw_framer_write_output_no_copy(nw_framer_t framer, size_t output_length) {
 
 void nw_framer_pass_through_output(nw_framer_t framer) {
 	concrete(framer)->passOutput = true;
+}
+
+// There is one wakeup: scheduling it again replaces the time.
+void nw_framer_schedule_wakeup(nw_framer_t framer, uint64_t milliseconds) {
+	NWConcrete_nw_framer *f = concrete(framer);
+	if (f->connection == nil)
+		return;
+	if (f->wakeupTimer == NULL) {
+		f->wakeupTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, f->queue);
+		__block NWConcrete_nw_framer *unretained = f; // detach cancels the timer on this queue
+		dispatch_source_set_event_handler(f->wakeupTimer, ^{
+			[unretained->connection performFraming:^{ [unretained wakeup]; }];
+		});
+		dispatch_resume(f->wakeupTimer);
+	}
+	dispatch_time_t when = milliseconds < INT64_MAX / NSEC_PER_MSEC ? dispatch_time(DISPATCH_TIME_NOW, milliseconds * NSEC_PER_MSEC) : DISPATCH_TIME_FOREVER;
+	dispatch_source_set_timer(f->wakeupTimer, when, DISPATCH_TIME_FOREVER, 0);
+}
+
+void nw_framer_async(nw_framer_t framer, nw_framer_block_t async_block) {
+	NWConcrete_nw_framer *f = concrete(framer);
+	dispatch_async(f->queue, ^{
+		if (f->connection != nil)
+			[f->connection performFraming:async_block];
+		else
+			async_block();
+	});
+}
+
+nw_endpoint_t nw_framer_copy_remote_endpoint(nw_framer_t framer) {
+	return (nw_endpoint_t)[(id)concrete(framer)->remote retain];
+}
+
+nw_endpoint_t nw_framer_copy_local_endpoint(nw_framer_t framer) {
+	return (nw_endpoint_t)[(id)concrete(framer)->local retain];
+}
+
+nw_parameters_t nw_framer_copy_parameters(nw_framer_t framer) {
+	return (nw_parameters_t)[(id)concrete(framer)->parameters retain];
+}
+
+nw_protocol_options_t nw_framer_copy_options(nw_framer_t framer) {
+	return (nw_protocol_options_t)[(id)concrete(framer)->options retain];
 }
