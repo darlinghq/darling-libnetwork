@@ -19,6 +19,7 @@
 
 #include <nw/internal/protocol_options.h>
 #include <nw/internal/stubs.h>
+#include <nw/protocol.h>
 #include "darling_internal.h"
 
 @implementation _NW_CONCRETE_IMPL(nw_protocol_options)
@@ -29,7 +30,6 @@ DARLING_NW_CLASS_STUB;
 
 // nw_protocol_options_access_handle is in darling_tls.m.
 DARLING_NW_STUB(nw_protocol_options_copy);
-DARLING_NW_STUB_FUNCTION(nw_protocol_definition_t NW_NON_NULL, nw_protocol_options_copy_definition, (nw_protocol_options_t NW_NON_NULL options));
 DARLING_NW_STUB(nw_protocol_options_get_hash);
 DARLING_NW_STUB(nw_protocol_options_get_log_id_num);
 DARLING_NW_STUB(nw_protocol_options_get_log_id_str);
@@ -48,6 +48,12 @@ int darling_nw_protocol_options_protocol(nw_protocol_options_t options) {
 	if (![(id)options isKindOfClass:[NWConcrete_nw_protocol_options class]])
 		return 0;
 	return ((NWConcrete_nw_protocol_options *)options)->protocol;
+}
+
+nw_protocol_definition_t nw_protocol_options_copy_definition(nw_protocol_options_t options) {
+	if (darling_nw_protocol_options_is_tls(options))
+		return nw_protocol_copy_tls_definition();
+	return darling_nw_protocol_options_protocol(options) == DARLING_NW_PROTOCOL_UDP ? nw_protocol_copy_udp_definition() : nw_protocol_copy_tcp_definition();
 }
 
 bool darling_nw_tcp_options_get_no_delay(nw_protocol_options_t options) {

@@ -41,7 +41,13 @@ nw_protocol_definition_t nw_protocol_copy_tls_definition(void) {
 	return (nw_protocol_definition_t)[definition retain];
 }
 
-DARLING_NW_STUB_FUNCTION(nw_protocol_definition_t NW_NON_NULL, nw_protocol_copy_udp_definition, (void));
+nw_protocol_definition_t nw_protocol_copy_udp_definition(void) {
+	static dispatch_once_t once;
+	static NWConcrete_nw_protocol_definition *definition;
+	dispatch_once(&once, ^{ definition = [NWConcrete_nw_protocol_definition new]; });
+	return (nw_protocol_definition_t)[definition retain];
+}
+
 DARLING_NW_STUB(nw_protocol_copy_ws_definition);
 DARLING_NW_STUB(nw_protocol_create);
 DARLING_NW_STUB(nw_protocol_create_inbound_data);

@@ -30,9 +30,14 @@ nw_parameters_configure_protocol_block_t _nw_parameters_configure_protocol_disab
 @implementation _NW_CONCRETE_IMPL(nw_parameters)
 
 - (void)dealloc {
-	[(id)transport_options release];
-	[(id)tls release];
+	[stack release];
 	[super dealloc];
+}
+
+- (instancetype)init {
+	self = [super init];
+	stack = [NWConcrete_nw_protocol_stack new];
+	return self;
 }
 
 DARLING_NW_CLASS_STUB;
@@ -54,7 +59,6 @@ DARLING_NW_STUB(nw_parameters_copy_avoided_netagent_types);
 DARLING_NW_STUB(nw_parameters_copy_avoided_netagent_uuids);
 DARLING_NW_STUB(nw_parameters_copy_connected);
 DARLING_NW_STUB(nw_parameters_copy_context);
-DARLING_NW_STUB_FUNCTION(nw_protocol_stack_t NW_NON_NULL, nw_parameters_copy_default_protocol_stack, (nw_parameters_t NW_NON_NULL parameters));
 DARLING_NW_STUB(nw_parameters_copy_description);
 DARLING_NW_STUB(nw_parameters_copy_dictionary);
 DARLING_NW_STUB(nw_parameters_copy_effective_proxy_settings);
@@ -337,22 +341,25 @@ DARLING_NW_STUB(nw_parameters_set_use_tfo_heuristics);
 // (NULL or the "disable" block means none) on fresh TLS options.
 static nw_parameters_t create_with_stack(int protocol, nw_parameters_configure_protocol_block_t secure, nw_parameters_configure_protocol_block_t transport) {
 	NWConcrete_nw_parameters *parameters = [NWConcrete_nw_parameters new];
-	parameters->transport = protocol;
-	parameters->transport_options = darling_nw_protocol_options_create(protocol);
+	parameters->stack->transport = darling_nw_protocol_options_create(protocol);
 	if (transport != NULL && transport != _nw_parameters_configure_protocol_disable)
-		transport(parameters->transport_options);
+		transport(parameters->stack->transport);
 	if (secure != NULL && secure != _nw_parameters_configure_protocol_disable) {
-		parameters->tls = (nw_protocol_options_t)nw_tls_create_options();
-		secure(parameters->tls);
+		nw_protocol_options_t tls = (nw_protocol_options_t)nw_tls_create_options();
+		[parameters->stack->application addObject:(id)tls];
+		[(id)tls release];
+		secure(tls);
 	}
 	return (nw_parameters_t)parameters;
 }
 
 nw_parameters_t nw_parameters_create(void) {
-	NWConcrete_nw_parameters *parameters = [NWConcrete_nw_parameters new];
-	parameters->transport = DARLING_NW_PROTOCOL_TCP;
-	parameters->transport_options = darling_nw_protocol_options_create(DARLING_NW_PROTOCOL_TCP);
-	return (nw_parameters_t)parameters;
+	return (nw_parameters_t)[NWConcrete_nw_parameters new];
+}
+
+// The stack is the one the parameters use: changes to it apply to connections created with them later.
+nw_protocol_stack_t nw_parameters_copy_default_protocol_stack(nw_parameters_t parameters) {
+	return (nw_protocol_stack_t)[((NWConcrete_nw_parameters *)parameters)->stack retain];
 }
 
 nw_parameters_t nw_parameters_create_secure_tcp(nw_parameters_configure_protocol_block_t configure_tls, nw_parameters_configure_protocol_block_t configure_tcp) {
@@ -364,15 +371,20 @@ nw_parameters_t nw_parameters_create_secure_udp(nw_parameters_configure_protocol
 }
 
 int darling_nw_parameters_get_transport(nw_parameters_t parameters) {
-	return ((NWConcrete_nw_parameters *)parameters)->transport;
+	// A stack without a transport is connected over TCP.
+	nw_protocol_options_t transport = darling_nw_parameters_get_transport_options(parameters);
+	return transport != NULL ? darling_nw_protocol_options_protocol(transport) : DARLING_NW_PROTOCOL_TCP;
 }
 
 nw_protocol_options_t darling_nw_parameters_get_tls(nw_parameters_t parameters) {
-	return ((NWConcrete_nw_parameters *)parameters)->tls;
+	for (id options in ((NWConcrete_nw_parameters *)parameters)->stack->application)
+		if (darling_nw_protocol_options_is_tls((nw_protocol_options_t)options))
+			return (nw_protocol_options_t)options;
+	return NULL;
 }
 
 nw_protocol_options_t darling_nw_parameters_get_transport_options(nw_parameters_t parameters) {
-	return ((NWConcrete_nw_parameters *)parameters)->transport_options;
+	return ((NWConcrete_nw_parameters *)parameters)->stack->transport;
 }
 
 void nw_parameters_set_indefinite(nw_parameters_t parameters, bool value) {

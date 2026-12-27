@@ -22,12 +22,11 @@
 
 #include <nw/base.h>
 #include <nw/parameters.h>
+#include <nw/internal/protocol_stack.h>
 
 @interface _NW_CONCRETE(nw_parameters) {
 @public
-	int transport;
-	nw_protocol_options_t transport_options;
-	nw_protocol_options_t tls;
+	NWConcrete_nw_protocol_stack *stack;
 }
 
 @end

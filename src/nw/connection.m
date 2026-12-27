@@ -447,6 +447,11 @@ static int dns_code(int gai) {
 - (void)beginAt:(uint64_t)startedAt {
 	if (cancelled)
 		return;
+	if (udp && darling_nw_parameters_get_tls(parameters) != NULL) {
+		// DTLS is not implemented. The content must not go out in the clear instead.
+		[self failWithDomain:nw_error_domain_posix code:EPROTONOSUPPORT];
+		return;
+	}
 	preparingAt = monotonicMilliseconds();
 	establishmentMetrics.attempt_after_ms = preparingAt - startedAt;
 	[self moveTo:nw_connection_state_preparing errorDomain:nw_error_domain_posix code:0];
