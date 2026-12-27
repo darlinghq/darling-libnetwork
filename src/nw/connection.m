@@ -19,6 +19,7 @@
 
 #include <nw/internal/connection.h>
 #include <nw/internal/stubs.h>
+#include <nw/internal/content_context.h>
 #include "darling_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -48,6 +49,9 @@ __attribute__((constructor)) static void create_default_contexts(void) {
 	default_message_context = darling_nw_content_context_create("Default Message", false);
 	default_stream_context = darling_nw_content_context_create("Default Stream", true);
 	final_message_context = darling_nw_content_context_create("Final Message", true);
+	((NWConcrete_nw_content_context *)default_message_context)->is_shared = true;
+	((NWConcrete_nw_content_context *)default_stream_context)->is_shared = true;
+	((NWConcrete_nw_content_context *)final_message_context)->is_shared = true;
 }
 
 __asm__(".globl _NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT\n"
@@ -444,11 +448,19 @@ static int dns_code(int gai) {
 	return DARLING_DNS_UNKNOWN;
 }
 
+// Whether all application protocols of the stack can run. If not, the connection must not start: the content would go out
+// without them, which can mean in the clear. An application protocol that is not a framer is TLS.
+- (bool)supportsStack {
+	for (id options in darling_nw_parameters_get_application_protocols(parameters))
+		if (udp || darling_nw_protocol_options_protocol((nw_protocol_options_t)options) == DARLING_NW_PROTOCOL_FRAMER)
+			return false; // DTLS is not implemented, and framers do not run yet.
+	return true;
+}
+
 - (void)beginAt:(uint64_t)startedAt {
 	if (cancelled)
 		return;
-	if (udp && darling_nw_parameters_get_tls(parameters) != NULL) {
-		// DTLS is not implemented. The content must not go out in the clear instead.
+	if (![self supportsStack]) {
 		[self failWithDomain:nw_error_domain_posix code:EPROTONOSUPPORT];
 		return;
 	}

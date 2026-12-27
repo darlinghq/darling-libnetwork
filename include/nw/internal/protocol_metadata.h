@@ -23,7 +23,11 @@
 #include <nw/base.h>
 #include <nw/protocol_metadata.h>
 
-@interface _NW_CONCRETE(nw_protocol_metadata)
+@interface _NW_CONCRETE(nw_protocol_metadata) {
+@public
+	nw_protocol_definition_t definition;
+	NSMutableDictionary *values;
+}
 
 @end
 

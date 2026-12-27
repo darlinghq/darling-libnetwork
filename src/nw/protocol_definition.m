@@ -24,6 +24,12 @@
 
 DARLING_NW_CLASS_STUB;
 
+- (void)dealloc {
+	free(identifier);
+	[start_handler release];
+	[super dealloc];
+}
+
 @end
 
 DARLING_NW_STUB(nw_protocol_definition_create);

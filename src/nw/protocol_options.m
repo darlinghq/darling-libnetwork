@@ -26,6 +26,12 @@
 
 DARLING_NW_CLASS_STUB;
 
+- (void)dealloc {
+	[(id)definition release];
+	[values release];
+	[super dealloc];
+}
+
 @end
 
 // nw_protocol_options_access_handle is in darling_tls.m.
@@ -53,6 +59,8 @@ int darling_nw_protocol_options_protocol(nw_protocol_options_t options) {
 nw_protocol_definition_t nw_protocol_options_copy_definition(nw_protocol_options_t options) {
 	if (darling_nw_protocol_options_is_tls(options))
 		return nw_protocol_copy_tls_definition();
+	if (darling_nw_protocol_options_protocol(options) == DARLING_NW_PROTOCOL_FRAMER)
+		return (nw_protocol_definition_t)[(id)((NWConcrete_nw_protocol_options *)options)->definition retain];
 	return darling_nw_protocol_options_protocol(options) == DARLING_NW_PROTOCOL_UDP ? nw_protocol_copy_udp_definition() : nw_protocol_copy_tcp_definition();
 }
 

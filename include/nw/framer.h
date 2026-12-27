@@ -20,9 +20,50 @@
 #ifndef _NW_FRAMER_H_
 #define _NW_FRAMER_H_
 
-#include <nw/base.h>
+#include <stdbool.h>
+#include <stdint.h>
 
+#include <nw/base.h>
+#include <nw/protocol_definition.h>
+#include <nw/protocol_metadata.h>
+#include <nw/protocol_options.h>
+
+// A framer is one instance of a custom protocol in a connection.
 _NW_OPAQUE(nw_framer);
+
+// A message is the per-message metadata of a custom protocol.
+typedef nw_protocol_metadata_t nw_framer_message_t;
+
+typedef enum {
+	// The protocol can send and receive at once.
+	nw_framer_start_result_ready = 1,
+	// The protocol does a handshake first and calls nw_framer_mark_ready when it is done.
+	nw_framer_start_result_will_mark_ready = 2,
+} nw_framer_start_result_t;
+
+#define NW_FRAMER_CREATE_FLAGS_DEFAULT 0x00
+
+#if _NW_BLOCKS
+	typedef nw_framer_start_result_t (^nw_framer_start_handler_t)(nw_framer_t NW_NON_NULL framer);
+	typedef void (^nw_framer_message_dispose_value_t)(void * NW_NON_NULL value);
+
+	NW_RETURNS_RETAINED nw_protocol_definition_t NW_NON_NULL nw_framer_create_definition(const char * NW_NON_NULL identifier, uint32_t flags, nw_framer_start_handler_t NW_NON_NULL start_handler) NW_AVAILABLE_2019;
+	void nw_framer_message_set_value(nw_framer_message_t NW_NON_NULL message, const char * NW_NON_NULL key, void * NW_NULLABLE value, nw_framer_message_dispose_value_t NW_NULLABLE dispose_value) NW_AVAILABLE_2019;
+	bool nw_framer_message_access_value(nw_framer_message_t NW_NON_NULL message, const char * NW_NON_NULL key, NW_NOESCAPE bool (^ NW_NON_NULL access_value)(const void * NW_NULLABLE value)) NW_AVAILABLE_2019;
+#endif
+
+NW_RETURNS_RETAINED nw_protocol_options_t NW_NON_NULL nw_framer_create_options(nw_protocol_definition_t NW_NON_NULL framer_definition) NW_AVAILABLE_2019;
+#ifdef __OBJC__
+void nw_framer_options_set_object_value(nw_protocol_options_t NW_NON_NULL options, const char * NW_NON_NULL key, id NW_NULLABLE value) NW_AVAILABLE_2022;
+NW_RETURNS_RETAINED id NW_NULLABLE nw_framer_options_copy_object_value(nw_protocol_options_t NW_NON_NULL options, const char * NW_NON_NULL key) NW_AVAILABLE_2022;
+#endif
+
+NW_RETURNS_RETAINED nw_framer_message_t NW_NON_NULL nw_framer_protocol_create_message(nw_protocol_definition_t NW_NON_NULL definition) NW_AVAILABLE_2019;
+bool nw_protocol_metadata_is_framer_message(nw_protocol_metadata_t NW_NON_NULL metadata) NW_AVAILABLE_2019;
+#ifdef __OBJC__
+void nw_framer_message_set_object_value(nw_framer_message_t NW_NON_NULL message, const char * NW_NON_NULL key, id NW_NULLABLE value) NW_AVAILABLE_2019;
+NW_RETURNS_RETAINED id NW_NULLABLE nw_framer_message_copy_object_value(nw_framer_message_t NW_NON_NULL message, const char * NW_NON_NULL key) NW_AVAILABLE_2019;
+#endif
 
 // generated stubs, for building Darling only: SDK consumers declare the
 // libnetwork functions they use themselves
@@ -32,25 +73,18 @@ void* nw_framer_copy_local_endpoint(void);
 void* nw_framer_copy_options(void);
 void* nw_framer_copy_parameters(void);
 void* nw_framer_copy_remote_endpoint(void);
-void* nw_framer_create_definition(void);
-void* nw_framer_create_options(void);
 void* nw_framer_deliver_input(void);
 void* nw_framer_deliver_input_no_copy(void);
 void* nw_framer_mark_failed_with_error(void);
 void* nw_framer_mark_ready(void);
-void* nw_framer_message_access_value(void);
-void* nw_framer_message_copy_object_value(void);
 void* nw_framer_message_copy_original_message(void);
 void* nw_framer_message_create(void);
 void* nw_framer_message_create_reply(void);
-void* nw_framer_message_set_object_value(void);
-void* nw_framer_message_set_value(void);
 void* nw_framer_parse_input(void);
 void* nw_framer_parse_output(void);
 void* nw_framer_pass_through_input(void);
 void* nw_framer_pass_through_output(void);
 void* nw_framer_prepend_application_protocol(void);
-void* nw_framer_protocol_create_message(void);
 void* nw_framer_schedule_wakeup(void);
 void* nw_framer_set_cleanup_handler(void);
 void* nw_framer_set_input_handler(void);
