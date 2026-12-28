@@ -65,7 +65,24 @@ typedef struct darling_nw_tls *darling_nw_tls_t;
 	struct darling_nw_transfer_counts transferCounts;
 	struct sockaddr_storage transferLocalAddress;
 
+	NSMutableArray *framers; // from the transport up; nil when the stack has none, or none is running
+	int framingDepth; // above 0 while framers are being called
+	bool framerFailed;
+	int framerError;
+	bool hasFramers;
+	NSMutableArray *framedSends; // application content that has not gone through the framers yet
+	id framedSend; // the one that is going through them
+	NSMutableArray *inbound; // messages from the framers, for the application
+	NSMutableArray *openInbound; // those that are not complete, also when all content so far is received
+	bool inboundEnded;
 }
+
+// Runs a block that calls framers, then acts on what they did. For framers and on the io queue only, like the rest.
+- (void)performFraming:(dispatch_block_t)block;
+- (void)framer:(id)framer deliver:(NSData *)data message:(nw_protocol_metadata_t)message complete:(bool)complete;
+- (void)framerEndedInput:(id)framer;
+- (void)framer:(id)framer send:(NSData *)data;
+- (void)framerFailed:(int)code;
 
 @end
 

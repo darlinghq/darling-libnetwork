@@ -20,6 +20,9 @@
 #include <nw/internal/connection.h>
 #include <nw/internal/stubs.h>
 #include <nw/internal/content_context.h>
+#include <nw/internal/framer.h>
+#include <nw/internal/protocol_definition.h>
+#include <nw/internal/protocol_options.h>
 #include "darling_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -224,14 +227,30 @@ DARLING_NW_STUB(nw_connection_write_multiple);
 
 @interface DarlingNWTx : NSObject {
 @public
-	NSData *data;
+	NSData *data; // nil if it only marks the end of what framers made of a send
 	size_t offset;
-	bool fin;
-	nw_connection_send_completion_t completion;
+	bool complete, fin;
+	nw_content_context_t context;
+	nw_connection_send_completion_t completion; // nil for output of a framer
+	DarlingNWTx *origin; // the send that a framer wrote this output for, if any
+	int error; // of a datagram that framers made of this send
 }
 @end
 @implementation DarlingNWTx
-- (void)dealloc { [data release]; [completion release]; [super dealloc]; }
+- (void)dealloc { [data release]; [(id)context release]; [completion release]; [origin release]; [super dealloc]; }
+@end
+
+// What is left of a message that framers have delivered.
+@interface DarlingNWInbound : NSObject {
+@public
+	nw_protocol_metadata_t message; // the context holds it; NULL for content that passes through
+	NSMutableData *data;
+	nw_content_context_t context;
+	bool complete, queued;
+}
+@end
+@implementation DarlingNWInbound
+- (void)dealloc { [data release]; [(id)context release]; [super dealloc]; }
 @end
 
 static void release_cleanup(id *object) {
@@ -250,9 +269,15 @@ enum {
 	PhaseConnecting,
 	PhaseHandshaking,
 	PhaseVerifying,
+	PhaseFraming, // the transport is connected, the framers are not all ready
 	PhaseReady,
 	PhaseDone,
 };
+
+// Whether content moves over the transport.
+static bool flowing(int phase) {
+	return phase == PhaseFraming || phase == PhaseReady;
+}
 
 @implementation _NW_CONCRETE_IMPL(nw_connection)
 
@@ -268,6 +293,8 @@ DARLING_NW_CLASS_STUB;
 	receives = [NSMutableArray new];
 	sends = [NSMutableArray new];
 	rbuf = [NSMutableData new];
+	for (id options in darling_nw_parameters_get_application_protocols(p))
+		hasFramers |= darling_nw_protocol_options_protocol((nw_protocol_options_t)options) == DARLING_NW_PROTOCOL_FRAMER;
 	return self;
 }
 
@@ -283,6 +310,9 @@ DARLING_NW_CLASS_STUB;
 	[sends release];
 	[rbuf release];
 	[udpPending release];
+	[framedSends release];
+	[inbound release];
+	[openInbound release];
 	[stateHandler release];
 	free(scratch);
 	if (userQueue != NULL)
@@ -356,6 +386,8 @@ DARLING_NW_CLASS_STUB;
 }
 
 - (void)completeSend:(DarlingNWTx *)tx code:(int)code {
+	if (tx->completion == nil)
+		return;
 	DarlingNWJob *job = [DarlingNWJob new];
 	job->kind = 1;
 	job->sendCompletion = [tx->completion copy];
@@ -376,21 +408,25 @@ DARLING_NW_CLASS_STUB;
 }
 
 - (void)failAllPendingWithPosix:(int)code {
-	NSArray *r = [receives copy], *s = [sends copy];
+	NSArray *r = [receives copy], *s = [sends arrayByAddingObjectsFromArray:framedSends];
 	[receives removeAllObjects];
 	[sends removeAllObjects];
+	[framedSends removeAllObjects];
 	for (DarlingNWRx *rx in r)
 		[self completeRx:rx data:nil complete:false context:NULL domain:nw_error_domain_posix code:code];
 	for (DarlingNWTx *tx in s)
 		[self completeSend:tx code:code];
 	[r release];
-	[s release];
 }
 
 - (void)failWithDomain:(nw_error_domain_t)domain code:(int)code {
 	if (cancelled || phase == PhaseDone)
 		return;
 	phase = PhaseDone;
+	if (framers != nil) {
+		[self completeFramedReceives];
+		[self endFramingWithDomain:domain code:framerFailed && framerError == 0 ? 0 : code];
+	}
 	[self closeSocket];
 	[self failAllPendingWithPosix:ENOTCONN];
 	[self moveTo:nw_connection_state_failed errorDomain:domain code:code];
@@ -451,9 +487,13 @@ static int dns_code(int gai) {
 // Whether all application protocols of the stack can run. If not, the connection must not start: the content would go out
 // without them, which can mean in the clear. An application protocol that is not a framer is TLS.
 - (bool)supportsStack {
-	for (id options in darling_nw_parameters_get_application_protocols(parameters))
-		if (udp || darling_nw_protocol_options_protocol((nw_protocol_options_t)options) == DARLING_NW_PROTOCOL_FRAMER)
-			return false; // DTLS is not implemented, and framers do not run yet.
+	bool framed = false;
+	for (id options in [darling_nw_parameters_get_application_protocols(parameters) reverseObjectEnumerator]) {
+		if (darling_nw_protocol_options_protocol((nw_protocol_options_t)options) == DARLING_NW_PROTOCOL_FRAMER)
+			framed = true;
+		else if (udp || framed)
+			return false; // DTLS is not implemented, and TLS runs on the socket, so it cannot be above a framer yet.
+	}
 	return true;
 }
 
@@ -571,7 +611,7 @@ static int dns_code(int gai) {
 	}
 	nw_protocol_options_t tlsOptions = darling_nw_parameters_get_tls(parameters);
 	if (udp || tlsOptions == NULL) {
-		[self becomeReady];
+		[self startFraming];
 		return;
 	}
 	const char *host = nw_endpoint_get_hostname(endpoint);
@@ -610,7 +650,7 @@ static int dns_code(int gai) {
 				if (trusted) {
 					establishmentMetrics.connected_tls = true;
 					establishmentMetrics.tls_ms = monotonicMilliseconds() - tlsHandshakeAt;
-					[self becomeReady];
+					[self startFraming];
 				} else
 					[self failWithDomain:nw_error_domain_tls code:errSSLXCertChainInvalid];
 			}
@@ -637,9 +677,284 @@ static int dns_code(int gai) {
 		transferLocalAddress.ss_family = AF_UNSPEC;
 	phase = PhaseReady;
 	[self moveTo:nw_connection_state_ready errorDomain:nw_error_domain_posix code:0];
+	if (framers != nil)
+		return;
 	[self pumpWrites];
 	[self pumpReads];
 	[self updateSources];
+}
+
+// --- framers ---
+
+// Starts the framers of the stack, if it has any, once the protocols below them are connected.
+- (void)startFraming {
+	NSMutableArray *found = [NSMutableArray new];
+	for (id options in [darling_nw_parameters_get_application_protocols(parameters) reverseObjectEnumerator]) {
+		if (darling_nw_protocol_options_protocol((nw_protocol_options_t)options) == DARLING_NW_PROTOCOL_FRAMER) {
+			NWConcrete_nw_framer *framer = [[NWConcrete_nw_framer alloc] initWithOptions:(nw_protocol_options_t)options connection:self];
+			[found addObject:framer];
+			[framer release];
+		}
+	}
+	if (found.count == 0) {
+		[found release];
+		[self becomeReady];
+		return;
+	}
+	framers = found;
+	framedSends = sends;
+	sends = [NSMutableArray new];
+	inbound = [NSMutableArray new];
+	openInbound = [NSMutableArray new];
+	phase = PhaseFraming;
+	[self settleFraming];
+	[self pumpFramedReads];
+}
+
+- (void)performFraming:(dispatch_block_t)block {
+	[self retain];
+	@autoreleasepool {
+		framingDepth++;
+		block();
+		framingDepth--;
+		[self settleFraming];
+	}
+	[self release];
+}
+
+// Framers only record what they want while they are called. This carries it out, when no framer is running any more:
+// it is the one place where a framer is started, the connection becomes ready or fails, and content moves on.
+- (void)settleFraming {
+	if (framers == nil || framingDepth > 0)
+		return;
+	framingDepth++;
+	if (phase == PhaseFraming) {
+		// From the bottom up.
+		NSUInteger i = 0;
+		while (i < framers.count && !framerFailed) {
+			NWConcrete_nw_framer *framer = framers[i];
+			if (!framer->started)
+				[framer start];
+			if (!framer->ready)
+				break;
+			i++;
+		}
+		if (i == framers.count && !framerFailed)
+			[self becomeReady];
+	}
+	while (phase == PhaseReady && framedSends.count > 0 && !framerFailed) {
+		DarlingNWTx *tx = [framedSends[0] retain];
+		[framedSends removeObjectAtIndex:0];
+		[self frame:tx];
+		[tx release];
+	}
+	framingDepth--;
+	if (framerFailed) {
+		[self framingFailed];
+		return;
+	}
+	[self completeFramedReceives];
+	[self pumpWrites];
+}
+
+- (void)frame:(DarlingNWTx *)tx {
+	transferCounts.sent_application += tx->data.length;
+	// The end of the stream alone is not a message.
+	if (tx->data.length > 0 || !tx->fin) {
+		NWConcrete_nw_framer *top = framers.lastObject;
+		nw_protocol_metadata_t message = NULL;
+		if (tx->context != NULL)
+			message = nw_content_context_copy_protocol_metadata(tx->context, ((NWConcrete_nw_protocol_options *)top->options)->definition);
+		framedSend = tx;
+		[top output:tx->data message:message complete:tx->complete];
+		framedSend = nil;
+		[(id)message release];
+	}
+	if (framerFailed) {
+		// It is not known whether anything of this content was written, so it fails with the rest.
+		[framedSends insertObject:tx atIndex:0];
+		return;
+	}
+	// The send is done when everything the framers have written for it is.
+	[tx->data release];
+	tx->data = nil;
+	[sends addObject:tx];
+}
+
+- (void)framer:(id)framer send:(NSData *)data {
+	NSUInteger index = [framers indexOfObjectIdenticalTo:framer];
+	if (index > 0) {
+		[framers[index - 1] output:data message:NULL complete:false];
+		return;
+	}
+	DarlingNWTx *tx = [DarlingNWTx new];
+	tx->data = [data copy];
+	tx->origin = [framedSend retain];
+	[sends addObject:tx];
+	[tx release];
+}
+
+- (void)framer:(id)framer deliver:(NSData *)data message:(nw_protocol_metadata_t)message complete:(bool)complete {
+	NSUInteger index = [framers indexOfObjectIdenticalTo:framer] + 1;
+	if (index < framers.count) {
+		[framers[index] input:data complete:complete];
+		return;
+	}
+	if (data.length == 0 && !complete)
+		return;
+	// The parts of several messages can take turns.
+	DarlingNWInbound *part = nil;
+	for (DarlingNWInbound *open in openInbound) {
+		if (open->message == message) {
+			part = open;
+			break;
+		}
+	}
+	if (part == nil) {
+		part = [[DarlingNWInbound new] autorelease];
+		part->message = message;
+		part->data = [NSMutableData new];
+		// Content that passes through belongs to no message: like the content of a plain stream, it has a final context.
+		nw_protocol_definition_t definition = ((NWConcrete_nw_protocol_options *)((NWConcrete_nw_framer *)framer)->options)->definition;
+		part->context = darling_nw_content_context_create(((NWConcrete_nw_protocol_definition *)definition)->identifier, message == NULL && !udp);
+		if (message != NULL)
+			nw_content_context_set_metadata_for_protocol(part->context, message);
+		if (!complete)
+			[openInbound addObject:part];
+	}
+	[part->data appendData:data];
+	part->complete = complete;
+	if (!part->queued) {
+		part->queued = true;
+		[inbound addObject:part];
+	}
+	if (complete)
+		[openInbound removeObjectIdenticalTo:part];
+}
+
+- (void)framerEndedInput:(id)framer {
+	NSUInteger index = [framers indexOfObjectIdenticalTo:framer] + 1;
+	if (index < framers.count)
+		[framers[index] endInput];
+	else
+		inboundEnded = true;
+}
+
+- (void)framerFailed:(int)code {
+	if (framerFailed)
+		return;
+	framerFailed = true;
+	framerError = code;
+}
+
+- (void)framingFailed {
+	// QUIRK: a code in the range of a DNS or TLS error is one, any other is a POSIX error. Not documented. Evidence:
+	// black-box observation on macOS 26.7.3 (tier 2). Test: nw-framer fail.
+	int code = framerError;
+	nw_error_domain_t domain = framerError <= -9800 && framerError > -9900 ? nw_error_domain_tls
+		: framerError <= -65537 && framerError >= -65792 ? nw_error_domain_dns : nw_error_domain_posix;
+	// What it wrote before, for example to tell the peer about the failure, still goes out.
+	[self pumpWrites];
+	if (phase == PhaseDone)
+		return;
+	if (phase == PhaseReady) {
+		// QUIRK: without an error, which means a graceful close, the ready connection fails with ENETDOWN, but its
+		// receives see the end of the content. Not documented. Evidence and test as above.
+		[self failWithDomain:domain code:code != 0 ? code : ENETDOWN];
+		return;
+	}
+	// Before that, it is the attempt to connect that has failed.
+	[self endFramingWithDomain:domain code:code];
+	[self closeSocket];
+	[sends removeAllObjects];
+	phase = PhaseIdle;
+	[self moveTo:nw_connection_state_waiting errorDomain:domain code:code];
+}
+
+// Ends the receives of a connection that cannot go on with the reason for it.
+- (void)endFramingWithDomain:(nw_error_domain_t)domain code:(int)code {
+	NSArray *r = [receives copy];
+	[receives removeAllObjects];
+	for (DarlingNWRx *rx in r)
+		[self completeRx:rx data:nil complete:true context:final_message_context domain:domain code:code];
+	[r release];
+}
+
+// Framers get input before the application asks for it, as it can be part of a handshake, but nothing is read while a
+// message waits for a receive.
+- (bool)wantsFramedInput {
+	return !eof && (receives.count > 0 || inbound.count == 0);
+}
+
+- (void)pumpFramedReads {
+	if (scratch == NULL)
+		scratch = malloc(65536);
+	while (framers != nil && flowing(phase) && [self wantsFramedInput]) {
+		ssize_t n = [self readSome:scratch length:65536];
+		if (n == DARLING_IO_BLOCKED)
+			break;
+		if (n < 0 && !udp) {
+			[self failWithDomain:rerrDomain code:rerrCode];
+			return;
+		}
+		if (n < 0) {
+			// As without framers, a datagram error belongs to one receive.
+			if (receives.count > 0) {
+				[self completeRx:receives[0] data:nil complete:false context:NULL domain:rerrDomain code:rerrCode];
+				[receives removeObjectAtIndex:0];
+			}
+			rerrCode = 0;
+			continue;
+		}
+		eof = n == 0 && !udp;
+		NSData *data = [[NSData alloc] initWithBytes:scratch length:n];
+		[self performFraming:^{
+			if (eof)
+				[framers[0] endInput];
+			else
+				[framers[0] input:data complete:udp];
+		}];
+		[data release];
+	}
+	[self updateSources];
+}
+
+// Also after the connection has failed: what was delivered before that is received, as far as it got.
+- (void)completeFramedReceives {
+	while (receives.count > 0 && (phase == PhaseReady || phase == PhaseDone || inboundEnded)) {
+		__attribute__((cleanup(release_cleanup))) DarlingNWRx *rx = [receives[0] retain];
+		// A receive never gets content of two messages.
+		NSUInteger index = [inbound indexOfObjectPassingTest:^BOOL(DarlingNWInbound *candidate, NSUInteger i, BOOL *stop) {
+			return candidate->complete || inboundEnded || phase == PhaseDone
+				|| (!rx->message && candidate->data.length >= MAX(rx->minimum, 1));
+		}];
+		if (index == NSNotFound) {
+			if (!inboundEnded || phase == PhaseDone)
+				return;
+			[receives removeObjectAtIndex:0];
+			if (!eofDelivered)
+				[self completeRx:rx data:nil complete:true context:final_message_context domain:0 code:0];
+			else
+				[self completeRx:rx data:nil complete:false context:NULL domain:nw_error_domain_posix code:DARLING_POSIX_ENODATA];
+			eofDelivered = true;
+			continue;
+		}
+		DarlingNWInbound *first = inbound[index];
+		NSUInteger length = first->data.length, take = rx->maximum != 0 ? MIN(length, rx->maximum) : length;
+		// QUIRK: a message that the end of the stream cuts off is delivered as if it were complete. Not documented.
+		// Evidence: black-box observation on macOS 26.7.3 (tier 2). Test: nw-framer end-of-stream.
+		bool complete = first->complete || inboundEnded;
+		[receives removeObjectAtIndex:0];
+		NSData *data = take > 0 ? [first->data subdataWithRange:NSMakeRange(0, take)] : nil;
+		[self completeRx:rx data:data complete:complete && take == length context:first->context domain:0 code:0];
+		[first->data replaceBytesInRange:NSMakeRange(0, take) withBytes:NULL length:0];
+		if (take == length) {
+			first->queued = false;
+			if (inboundEnded && first->message == NULL)
+				eofDelivered = true; // content that passes through is the stream, so this was its end
+			[inbound removeObjectAtIndex:index];
+		}
+	}
 }
 
 // --- sockets and sources ---
@@ -659,6 +974,12 @@ static int dns_code(int gai) {
 }
 
 - (void)closeSocket {
+	NSArray *finished = framers;
+	framers = nil;
+	framerFailed = false;
+	for (NWConcrete_nw_framer *framer in finished)
+		[framer detach];
+	[finished release];
 	if (tls != NULL) {
 		darling_nw_tls_free(tls);
 		tls = NULL;
@@ -689,8 +1010,9 @@ static int dns_code(int gai) {
 		wantRead = tlsWant == TLS_WANT_POLLIN;
 		wantWrite = tlsWant == TLS_WANT_POLLOUT;
 		break;
+	case PhaseFraming:
 	case PhaseReady:
-		wantRead = receives.count > 0;
+		wantRead = framers != nil ? [self wantsFramedInput] : receives.count > 0;
 		wantWrite = sends.count > 0 && !udp;
 		break;
 	default:
@@ -709,6 +1031,8 @@ static int dns_code(int gai) {
 - (void)readReady {
 	if (phase == PhaseHandshaking)
 		[self handshakeStep];
+	else if (framers != nil)
+		[self pumpFramedReads];
 	else if (phase == PhaseReady)
 		[self pumpReads];
 }
@@ -718,6 +1042,8 @@ static int dns_code(int gai) {
 		[self connectDone];
 	else if (phase == PhaseHandshaking)
 		[self handshakeStep];
+	else if (framers != nil)
+		[self settleFraming];
 	else if (phase == PhaseReady)
 		[self pumpWrites];
 }
@@ -835,23 +1161,31 @@ static int dns_code(int gai) {
 }
 
 - (void)addReceive:(DarlingNWRx *)rx {
+	if (phase == PhaseDone && !cancelled && inbound.count > 0) {
+		[receives addObject:rx];
+		[self completeFramedReceives];
+		return;
+	}
 	if (cancelled || phase == PhaseDone) {
 		[self completeRx:rx data:nil complete:false context:NULL domain:nw_error_domain_posix code:cancelled ? DARLING_POSIX_ECANCELED : ENOTCONN];
 		return;
 	}
 	[receives addObject:rx];
-	if (phase == PhaseReady)
+	if (framers != nil) {
+		[self settleFraming];
+		[self pumpFramedReads];
+	} else if (phase == PhaseReady)
 		[self pumpReads];
 }
 
 // --- send ---
 
 - (void)pumpWrites {
-	while (!cancelled && phase == PhaseReady && sends.count > 0) {
+	while (flowing(phase) && sends.count > 0) {
 		__attribute__((cleanup(release_cleanup))) DarlingNWTx *tx = [sends[0] retain];
 		const uint8_t *bytes = tx->data.bytes;
 		size_t length = tx->data.length;
-		while (tx->offset < length || (udp && length == 0 && tx->offset == 0)) {
+		while (tx->offset < length || (udp && tx->data != nil && length == 0 && tx->offset == 0)) {
 			ssize_t n;
 			if (tls != NULL)
 				n = darling_nw_tls_write(tls, bytes + tx->offset, length - tx->offset);
@@ -865,13 +1199,16 @@ static int dns_code(int gai) {
 				int code = tls != NULL ? ECONNRESET : errno;
 				[sends removeObjectAtIndex:0];
 				[self completeSend:tx code:code];
+				if (tx->origin != nil)
+					tx->origin->error = code;
 				if (!udp) {
 					[self failWithDomain:tls != NULL ? nw_error_domain_tls : nw_error_domain_posix code:tls != NULL ? errSSLClosedAbort : code];
 					return;
 				}
 				goto next;
 			}
-			transferCounts.sent_application += n;
+			if (framers == nil)
+				transferCounts.sent_application += n;
 			if (tls == NULL)
 				transferCounts.sent_transport += n;
 			tx->offset += n;
@@ -881,7 +1218,7 @@ static int dns_code(int gai) {
 		[sends removeObjectAtIndex:0];
 		if (tx->fin && !udp)
 			shutdown(fd, SHUT_WR);
-		[self completeSend:tx code:0];
+		[self completeSend:tx code:tx->error];
 	next:;
 	}
 	[self updateSources];
@@ -890,12 +1227,14 @@ static int dns_code(int gai) {
 - (void)addSend:(NSData *)data context:(nw_content_context_t)context complete:(bool)complete completion:(nw_connection_send_completion_t)completion {
 	DarlingNWTx *tx = [DarlingNWTx new];
 	tx->completion = [completion copy];
+	tx->complete = complete;
+	tx->context = (nw_content_context_t)[(id)context retain];
 	if (cancelled || phase == PhaseDone) {
 		[self completeSend:tx code:cancelled ? DARLING_POSIX_ECANCELED : ENOTCONN];
 		[tx release];
 		return;
 	}
-	if (udp) {
+	if (udp && !hasFramers) {
 		// A datagram is built from the sends up to the one that is complete.
 		if (data != nil) {
 			if (udpPending == nil)
@@ -922,9 +1261,11 @@ static int dns_code(int gai) {
 	}
 	if (tx->fin)
 		finSent = true;
-	[sends addObject:tx];
+	[framers != nil ? framedSends : sends addObject:tx];
 	[tx release];
-	if (phase == PhaseReady)
+	if (framers != nil)
+		[self settleFraming];
+	else if (phase == PhaseReady)
 		[self pumpWrites];
 }
 
@@ -967,7 +1308,7 @@ void nw_connection_force_cancel(nw_connection_t connection) {
 	[conn(connection) cancel];
 }
 
-static NSData *flatten(dispatch_data_t content) {
+NSData *darling_nw_flatten(dispatch_data_t content) {
 	if (content == NULL)
 		return nil;
 	NSMutableData *flat = [NSMutableData dataWithCapacity:dispatch_data_get_size(content)];
@@ -980,7 +1321,7 @@ static NSData *flatten(dispatch_data_t content) {
 
 void nw_connection_send(nw_connection_t connection, dispatch_data_t content, nw_content_context_t context, bool is_complete, nw_connection_send_completion_t completion_handler) {
 	NWConcrete_nw_connection *c = conn(connection);
-	NSData *data = flatten(content);
+	NSData *data = darling_nw_flatten(content);
 	[c retain];
 	[(id)context retain];
 	dispatch_async(c->io, ^{

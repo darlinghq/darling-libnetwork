@@ -18,10 +18,10 @@
 */
 
 // A connection whose stack has a custom protocol does not become ready, and sends nothing, before that protocol is ready.
-// This one never is. Plain C with blocks; the same source runs on macOS and on Darling, where such a connection fails.
+// This one never is. Plain C with blocks; the same source runs on macOS and on Darling.
 //
-// "nw-framer-not-ready refused" is for Darling only: it checks that the connection fails without connecting to the peer,
-// as long as Darling does not run custom protocols.
+// "nw-framer-not-ready refused" is for Darling only: it adds TLS above the custom protocol, and checks that the connection
+// fails without connecting to the peer, as long as Darling cannot run that.
 
 #include <Network/Network.h>
 #include <arpa/inet.h>
@@ -52,6 +52,8 @@ int main(int argc, char **argv) {
 	nw_parameters_t parameters = nw_parameters_create_secure_tcp(NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION);
 	nw_protocol_stack_t stack = nw_parameters_copy_default_protocol_stack(parameters);
 	nw_protocol_stack_prepend_application_protocol(stack, nw_framer_create_options(definition));
+	if (argc > 1)
+		nw_protocol_stack_prepend_application_protocol(stack, nw_tls_create_options());
 
 	nw_connection_t connection = nw_connection_create(nw_endpoint_create_address((struct sockaddr *)&address), parameters);
 	__block bool ready = false, sent = false;
