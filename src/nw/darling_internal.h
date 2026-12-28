@@ -55,4 +55,7 @@ NSArray *darling_nw_parameters_get_application_protocols(nw_parameters_t paramet
 // A +1 content context with the given identifier and finality (the context of received data).
 nw_content_context_t darling_nw_content_context_create(const char *identifier, bool is_final);
 
+// The content in one piece, autoreleased; nil for NULL.
+NSData *darling_nw_flatten(dispatch_data_t content);
+
 #endif
