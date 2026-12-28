@@ -383,6 +383,10 @@ nw_protocol_options_t darling_nw_parameters_get_tls(nw_parameters_t parameters) 
 	return NULL;
 }
 
+NSArray *darling_nw_parameters_get_application_protocols(nw_parameters_t parameters) {
+	return ((NWConcrete_nw_parameters *)parameters)->stack->application;
+}
+
 nw_protocol_options_t darling_nw_parameters_get_transport_options(nw_parameters_t parameters) {
 	return ((NWConcrete_nw_parameters *)parameters)->stack->transport;
 }

@@ -32,12 +32,13 @@
 enum {
 	DARLING_NW_PROTOCOL_TCP = 1,
 	DARLING_NW_PROTOCOL_UDP = 2,
+	DARLING_NW_PROTOCOL_FRAMER = 3,
 };
 
 // A +1 error object.
 nw_error_t darling_nw_error_create(nw_error_domain_t domain, int code);
 
-// A +1 options object for a built-in transport protocol, and the protocol of such an object (0 if it is another kind).
+// A +1 options object for a transport protocol or a framer, and the protocol of such an object (0 if it is another kind).
 nw_protocol_options_t darling_nw_protocol_options_create(int protocol);
 int darling_nw_protocol_options_protocol(nw_protocol_options_t options);
 bool darling_nw_protocol_options_is_tls(nw_protocol_options_t options);
@@ -48,6 +49,8 @@ bool darling_nw_tcp_options_get_no_delay(nw_protocol_options_t options);
 int darling_nw_parameters_get_transport(nw_parameters_t parameters);
 nw_protocol_options_t darling_nw_parameters_get_tls(nw_parameters_t parameters);
 nw_protocol_options_t darling_nw_parameters_get_transport_options(nw_parameters_t parameters);
+// The options of the application protocols, from the application down.
+NSArray *darling_nw_parameters_get_application_protocols(nw_parameters_t parameters);
 
 // A +1 content context with the given identifier and finality (the context of received data).
 nw_content_context_t darling_nw_content_context_create(const char *identifier, bool is_final);

@@ -27,6 +27,9 @@
 @public
 	int protocol;
 	bool no_delay;
+	// Set for framers only.
+	nw_protocol_definition_t definition;
+	NSMutableDictionary *values;
 }
 
 @end

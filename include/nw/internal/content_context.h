@@ -27,6 +27,8 @@
 @public
 	char *identifier;
 	bool is_final;
+	bool is_shared; // one of the default contexts, which do not take metadata
+	NSMutableArray *metadata; // one object per protocol
 }
 
 @end
