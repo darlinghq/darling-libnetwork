@@ -271,12 +271,13 @@ enum {
 	PhaseVerifying,
 	PhaseFraming, // the transport is connected, the framers are not all ready
 	PhaseReady,
+	PhaseClosing, // cancelled, but not all framers have finished
 	PhaseDone,
 };
 
 // Whether content moves over the transport.
 static bool flowing(int phase) {
-	return phase == PhaseFraming || phase == PhaseReady;
+	return phase == PhaseFraming || phase == PhaseReady || phase == PhaseClosing;
 }
 
 @implementation _NW_CONCRETE_IMPL(nw_connection)
@@ -414,12 +415,20 @@ DARLING_NW_CLASS_STUB;
 	[framedSends removeAllObjects];
 	for (DarlingNWRx *rx in r)
 		[self completeRx:rx data:nil complete:false context:NULL domain:nw_error_domain_posix code:code];
-	for (DarlingNWTx *tx in s)
+	for (DarlingNWTx *tx in s) {
+		// The rest of what framers have written has to go out before what they still write.
+		if (phase == PhaseClosing && tx->completion == nil)
+			[sends addObject:tx];
 		[self completeSend:tx code:code];
+	}
 	[r release];
 }
 
 - (void)failWithDomain:(nw_error_domain_t)domain code:(int)code {
+	if (phase == PhaseClosing) {
+		phase = PhaseDone;
+		[self closeSocket];
+	}
 	if (cancelled || phase == PhaseDone)
 		return;
 	phase = PhaseDone;
@@ -432,22 +441,32 @@ DARLING_NW_CLASS_STUB;
 	[self moveTo:nw_connection_state_failed errorDomain:domain code:code];
 }
 
-- (void)cancelNow {
-	if (cancelled)
+- (void)cancelNow:(bool)force {
+	if (cancelled) {
+		if (force && phase == PhaseClosing) {
+			phase = PhaseDone;
+			[self closeSocket];
+		}
 		return;
+	}
 	cancelled = true;
-	phase = PhaseDone;
-	[self closeSocket];
+	phase = framers != nil && !force ? PhaseClosing : PhaseDone;
+	if (phase == PhaseClosing) {
+		[self stopFramers];
+		[self pumpWrites];
+	} else
+		[self closeSocket];
 	[self failAllPendingWithPosix:DARLING_POSIX_ECANCELED];
 	nw_error_t error = (nw_error_t)[(id)lastError retain];
 	[self deliverState:nw_connection_state_cancelled error:error];
 	[(id)error release];
 	[self setStateHandler:NULL];
+	[self settleFraming];
 }
 
-- (void)cancel {
+- (void)cancel:(bool)force {
 	[self retain];
-	dispatch_async(io, ^{ [self cancelNow]; [self release]; });
+	dispatch_async(io, ^{ [self cancelNow:force]; [self release]; });
 }
 
 // --- start and connect ---
@@ -729,7 +748,7 @@ static int dns_code(int gai) {
 		return;
 	framingDepth++;
 	if (phase == PhaseFraming) {
-		// From the bottom up.
+		// From the bottom up. A framer can add another one above itself before it is ready.
 		NSUInteger i = 0;
 		while (i < framers.count && !framerFailed) {
 			NWConcrete_nw_framer *framer = framers[i];
@@ -749,12 +768,19 @@ static int dns_code(int gai) {
 		[tx release];
 	}
 	framingDepth--;
-	if (framerFailed) {
+	if (framerFailed && phase != PhaseClosing) {
 		[self framingFailed];
 		return;
 	}
 	[self completeFramedReceives];
 	[self pumpWrites];
+	if (phase == PhaseClosing) {
+		for (NWConcrete_nw_framer *framer in framers)
+			if (!framer->stopped && framer->started)
+				return;
+		phase = PhaseDone;
+		[self closeSocket];
+	}
 }
 
 - (void)frame:(DarlingNWTx *)tx {
@@ -800,6 +826,8 @@ static int dns_code(int gai) {
 		[framers[index] input:data complete:complete];
 		return;
 	}
+	if (phase == PhaseClosing)
+		return;
 	if (data.length == 0 && !complete)
 		return;
 	// The parts of several messages can take turns.
@@ -840,11 +868,27 @@ static int dns_code(int gai) {
 		inboundEnded = true;
 }
 
+- (bool)framer:(id)framer prepend:(nw_protocol_options_t)options {
+	if (phase != PhaseFraming || darling_nw_protocol_options_protocol(options) != DARLING_NW_PROTOCOL_FRAMER)
+		return false; // for TLS see supportsStack
+	NWConcrete_nw_framer *added = [[NWConcrete_nw_framer alloc] initWithOptions:options connection:self];
+	[framers insertObject:added atIndex:[framers indexOfObjectIdenticalTo:framer] + 1];
+	[added release];
+	return true;
+}
+
 - (void)framerFailed:(int)code {
 	if (framerFailed)
 		return;
 	framerFailed = true;
 	framerError = code;
+}
+
+- (void)stopFramers {
+	framingDepth++;
+	for (NWConcrete_nw_framer *framer in [framers reverseObjectEnumerator])
+		[framer stop];
+	framingDepth--;
 }
 
 - (void)framingFailed {
@@ -853,7 +897,9 @@ static int dns_code(int gai) {
 	int code = framerError;
 	nw_error_domain_t domain = framerError <= -9800 && framerError > -9900 ? nw_error_domain_tls
 		: framerError <= -65537 && framerError >= -65792 ? nw_error_domain_dns : nw_error_domain_posix;
-	// What it wrote before, for example to tell the peer about the failure, still goes out.
+	// What it wrote before, for example to tell the peer about the failure, still goes out, and the last output of the
+	// others.
+	[self stopFramers];
 	[self pumpWrites];
 	if (phase == PhaseDone)
 		return;
@@ -866,13 +912,19 @@ static int dns_code(int gai) {
 	// Before that, it is the attempt to connect that has failed.
 	[self endFramingWithDomain:domain code:code];
 	[self closeSocket];
-	[sends removeAllObjects];
+	// As without framers, the content waits for another attempt, which starts with new framers.
+	[sends setArray:framedSends];
+	[framedSends release];
+	[inbound release];
+	[openInbound release];
+	framedSends = inbound = openInbound = nil;
 	phase = PhaseIdle;
 	[self moveTo:nw_connection_state_waiting errorDomain:domain code:code];
 }
 
-// Ends the receives of a connection that cannot go on with the reason for it.
+// Stops the framers of a connection that cannot go on, and ends the receives with the reason for it.
 - (void)endFramingWithDomain:(nw_error_domain_t)domain code:(int)code {
+	[self stopFramers];
 	NSArray *r = [receives copy];
 	[receives removeAllObjects];
 	for (DarlingNWRx *rx in r)
@@ -883,7 +935,7 @@ static int dns_code(int gai) {
 // Framers get input before the application asks for it, as it can be part of a handshake, but nothing is read while a
 // message waits for a receive.
 - (bool)wantsFramedInput {
-	return !eof && (receives.count > 0 || inbound.count == 0);
+	return !eof && (phase == PhaseClosing || receives.count > 0 || inbound.count == 0);
 }
 
 - (void)pumpFramedReads {
@@ -957,6 +1009,18 @@ static int dns_code(int gai) {
 	}
 }
 
+- (nw_endpoint_t)copyLocalAddress {
+	struct sockaddr_storage address;
+	socklen_t length = sizeof(address);
+	if (getsockname(fd, (struct sockaddr *)&address, &length) != 0)
+		return NULL;
+	return nw_endpoint_create_address((struct sockaddr *)&address);
+}
+
+- (nw_endpoint_t)copyRemoteAddress {
+	return nw_endpoint_create_address([addresses[addressIndex - 1] bytes]);
+}
+
 // --- sockets and sources ---
 
 - (void)openSources:(int)s {
@@ -1012,6 +1076,7 @@ static int dns_code(int gai) {
 		break;
 	case PhaseFraming:
 	case PhaseReady:
+	case PhaseClosing:
 		wantRead = framers != nil ? [self wantsFramedInput] : receives.count > 0;
 		wantWrite = sends.count > 0 && !udp;
 		break;
@@ -1301,11 +1366,11 @@ void nw_connection_access_establishment_report(nw_connection_t connection, dispa
 }
 
 void nw_connection_cancel(nw_connection_t connection) {
-	[conn(connection) cancel];
+	[conn(connection) cancel:false];
 }
 
 void nw_connection_force_cancel(nw_connection_t connection) {
-	[conn(connection) cancel];
+	[conn(connection) cancel:true];
 }
 
 NSData *darling_nw_flatten(dispatch_data_t content) {

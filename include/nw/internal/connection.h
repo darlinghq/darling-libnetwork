@@ -82,7 +82,10 @@ typedef struct darling_nw_tls *darling_nw_tls_t;
 - (void)framer:(id)framer deliver:(NSData *)data message:(nw_protocol_metadata_t)message complete:(bool)complete;
 - (void)framerEndedInput:(id)framer;
 - (void)framer:(id)framer send:(NSData *)data;
+- (bool)framer:(id)framer prepend:(nw_protocol_options_t)options;
 - (void)framerFailed:(int)code;
+- (nw_endpoint_t)copyLocalAddress;
+- (nw_endpoint_t)copyRemoteAddress;
 
 @end
 
