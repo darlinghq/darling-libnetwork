@@ -137,6 +137,8 @@
 
 // Availability of the Network API that the original framework introduced in macOS 10.14.
 #define NW_AVAILABLE_2018 API_AVAILABLE(macos(10.14), ios(12.0), watchos(5.0), tvos(12.0))
+#define NW_AVAILABLE_2019 API_AVAILABLE(macos(10.15), ios(13.0), watchos(6.0), tvos(13.0))
+#define NW_AVAILABLE_2022 API_AVAILABLE(macos(12.3), ios(15.4), watchos(8.4), tvos(15.4))
 
 // A block parameter that the callee only calls before it returns.
 #define NW_NOESCAPE __attribute__((__noescape__))

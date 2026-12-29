@@ -22,8 +22,14 @@
 
 #include <nw/base.h>
 #include <nw/protocol_definition.h>
+#include <nw/framer.h>
 
-@interface _NW_CONCRETE(nw_protocol_definition)
+@interface _NW_CONCRETE(nw_protocol_definition) {
+@public
+	// Set for framers only.
+	char *identifier;
+	nw_framer_start_handler_t start_handler;
+}
 
 @end
 

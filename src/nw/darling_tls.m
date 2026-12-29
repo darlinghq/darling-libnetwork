@@ -93,6 +93,11 @@ NW_EXPORT void *nw_tls_create_options(void)
 	return [DarlingNWTLSOptions new];
 }
 
+bool darling_nw_protocol_options_is_tls(void *options)
+{
+	return [(id)options isKindOfClass:[DarlingNWTLSOptions class]];
+}
+
 // Network.framework's TLS options are the sec_protocol_options object itself.
 NW_EXPORT sec_protocol_options_t nw_tls_copy_sec_protocol_options(void *options)
 {
