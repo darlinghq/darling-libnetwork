@@ -35,7 +35,8 @@ typedef _NW_ENUM(int, nw_endpoint_type_t) {
 	nw_endpoint_type_bonjour_service = 3,
 };
 
-char * NW_NON_NULL nw_endpoint_copy_address_string(nw_endpoint_t NW_NON_NULL endpoint) NW_AVAILABLE_2018;
+char * NW_NULLABLE nw_endpoint_copy_address_string(nw_endpoint_t NW_NON_NULL endpoint) NW_AVAILABLE_2018;
+char * NW_NULLABLE nw_endpoint_copy_port_string(nw_endpoint_t NW_NON_NULL endpoint) NW_AVAILABLE_2018;
 // generated stubs, for building Darling only: SDK consumers declare the
 // libnetwork functions they use themselves
 #ifdef DARLING
@@ -51,11 +52,10 @@ NW_RETURNS_RETAINED nw_interface_t NW_NULLABLE nw_endpoint_copy_interface(nw_end
 #ifdef DARLING
 void* nw_endpoint_copy_original_endpoint(void);
 void* nw_endpoint_copy_parent_endpoint(void);
-void* nw_endpoint_copy_port_string(void);
 void* nw_endpoint_copy_proxy_original_endpoint(void);
 void* nw_endpoint_copy_txt_record_object(void);
 #endif // DARLING
-NW_RETURNS_RETAINED nw_endpoint_t NW_NON_NULL nw_endpoint_create_address(const struct sockaddr * NW_NON_NULL address) NW_AVAILABLE_2018;
+NW_RETURNS_RETAINED nw_endpoint_t NW_NULLABLE nw_endpoint_create_address(const struct sockaddr * NW_NON_NULL address) NW_AVAILABLE_2018;
 // generated stubs, for building Darling only: SDK consumers declare the
 // libnetwork functions they use themselves
 #ifdef DARLING
@@ -79,7 +79,7 @@ void* nw_endpoint_create_url(void);
 void* nw_endpoint_create_with_peer_name(void);
 void* nw_endpoint_create_with_sock_name(void);
 #endif // DARLING
-const struct sockaddr * NW_NON_NULL nw_endpoint_get_address(nw_endpoint_t NW_NON_NULL endpoint) NW_AVAILABLE_2018;
+const struct sockaddr * NW_NULLABLE nw_endpoint_get_address(nw_endpoint_t NW_NON_NULL endpoint) NW_AVAILABLE_2018;
 // generated stubs, for building Darling only: SDK consumers declare the
 // libnetwork functions they use themselves
 #ifdef DARLING
@@ -127,9 +127,9 @@ void* nw_endpoint_set_txt_record_object(void);
 void* nw_endpoint_set_weight(void);
 #endif // DARLING
 
-NW_RETURNS_RETAINED nw_endpoint_t NW_NON_NULL nw_endpoint_create_host(const char * NW_NON_NULL hostname, const char * NW_NON_NULL port) NW_AVAILABLE_2018;
+NW_RETURNS_RETAINED nw_endpoint_t NW_NULLABLE nw_endpoint_create_host(const char * NW_NON_NULL hostname, const char * NW_NON_NULL port) NW_AVAILABLE_2018;
 
-const char * NW_NON_NULL nw_endpoint_get_hostname(nw_endpoint_t NW_NON_NULL endpoint) NW_AVAILABLE_2018;
+const char * NW_NULLABLE nw_endpoint_get_hostname(nw_endpoint_t NW_NON_NULL endpoint) NW_AVAILABLE_2018;
 uint16_t nw_endpoint_get_port(nw_endpoint_t NW_NON_NULL endpoint) NW_AVAILABLE_2018;
 
 #endif // _NW_ENDPOINT_H_
