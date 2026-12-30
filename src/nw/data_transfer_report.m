@@ -117,8 +117,11 @@ static bool isCollected(NWConcrete_nw_data_transfer_report *report) {
     return atomic_load_explicit(&report->collected, memory_order_acquire);
 }
 
+__attribute__((visibility("default")))
+const uint32_t _nw_data_transfer_report_all_paths = UINT32_MAX;
+
 static bool includesPath(NWConcrete_nw_data_transfer_report *report, uint32_t index) {
-    return isCollected(report) && (index == UINT32_MAX || (index == 0 && report->interface));
+    return isCollected(report) && (index == _nw_data_transfer_report_all_paths || (index == 0 && report->interface));
 }
 
 nw_data_transfer_report_state_t nw_data_transfer_report_get_state(nw_data_transfer_report_t value) {
