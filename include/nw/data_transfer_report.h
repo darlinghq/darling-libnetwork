@@ -32,6 +32,10 @@ typedef _NW_ENUM(uint32_t, nw_data_transfer_report_state_t) {
     nw_data_transfer_report_state_collected = 2,
 };
 
+extern const uint32_t _nw_data_transfer_report_all_paths;
+#define nw_data_transfer_report_all_paths _nw_data_transfer_report_all_paths
+#define NW_ALL_PATHS _nw_data_transfer_report_all_paths
+
 #if _NW_BLOCKS
 typedef void (^nw_data_transfer_report_collect_block_t)(nw_data_transfer_report_t NW_NON_NULL report);
 void nw_data_transfer_report_collect(nw_data_transfer_report_t NW_NON_NULL report,
